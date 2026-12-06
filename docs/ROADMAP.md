@@ -4,7 +4,13 @@ Planned modular extensions to expand `vs-agent` into a complete human ↔ agent 
 
 ---
 
-## Phase 2 — Semantic Eyes & Shared Context (High Impact)
+## Phase 2 — Semantic Eyes, Rich Walkthrough Cards & Shared Context (High Impact)
+
+### `walkthrough` (UI Polish & Dual-Pane Comparative Mode)
+- **Rich inline cards (`supportHtml = true`):** theme-safe typed badges/callouts (`info`, `warning`, `tip`, `breaking`, `new`), collapsible `<details>` blocks for large example payloads, and clickable `Flow / Calls` links that jump directly to symbols or steps.
+- **Dual-pane comparative walkthroughs (side-by-side flows):** optional `panes: { leftLabel, rightLabel }` + per-step `secondary` target opening `ViewColumn.One` and `ViewColumn.Two` in sync (`Alt+]` / `Alt+[` advance both panes together). Designed for **Legacy ↔ Migration** (e.g. VB6 ↔ Java), **Frontend ↔ Backend**, or **v1 ↔ v2** refactors:
+  - Distinct highlight colors per side (e.g. amber/purple left, blue/green right) and a single unified narrative card to avoid visual clutter.
+  - Supports asymmetric steps (when logic was removed or newly introduced on one side) and cross-project/multi-root paths with per-file SHA-1 stale detection on both sides.
 
 ### `diagnostics` & `symbols`
 Leverage VS Code's warm Language Server (LSP) instead of forcing agents to `grep` or re-run full builds:
@@ -19,22 +25,23 @@ Avoid dictating file paths and line numbers in chat:
 
 ---
 
-## Phase 3 — Bidirectional Code Review
-
-### `review`
-- **Human → Agent inline comments:** leave PR-style comments on lines in VS Code; the agent reads them via `review_get_comments` and resolves them via `review_resolve_comment`.
-- **Inline hunk actions:** `TextEditorDecorationType` + `CodeLens` (`✓ Accept | ✕ Reject | ? Explain`) directly above modified blocks.
-- **Topic-grouped changes:** group Git diffs by logical flow rather than alphabetical file order.
-
----
-
-## Phase 4 — Visual Flows & Interactive Plans
+## Phase 3 — Visual Flows & Interactive Plans
 
 ### `flow`
 - `flow_show_diagram`: interactive Webview graph (request flow, call tree, architecture) synchronized with the editor — clicking a node jumps to the function, and stepping through a walkthrough highlights the active node.
 
 ### `artifacts`
 - `artifact_open`: dedicated Markdown preview/review tab for implementation plans and checklists before execution.
+
+---
+
+## Phase 4 — Bidirectional Code Review
+
+### `review`
+- **Human → Agent inline comments:** leave PR-style comments on lines in VS Code; the agent reads them via `review_get_comments` and resolves them via `review_resolve_comment`.
+- **Proposed edits with confirmation (`editor_propose_edit`):** optional flow where the agent proposes a targeted edit without writing to disk yet, showing inline `CodeLens` (`✓ Accept | ✕ Reject | ⇄ Preview Diff`) or a virtual `current ↔ proposed` diff; accepting applies a native `WorkspaceEdit` (full `Ctrl+Z` undo support).
+- **Inline hunk actions:** `TextEditorDecorationType` + `CodeLens` (`✓ Accept | ✕ Reject | ? Explain`) directly above modified blocks.
+- **Topic-grouped changes:** group Git diffs by logical flow rather than alphabetical file order.
 
 ---
 
