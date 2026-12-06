@@ -1,0 +1,7 @@
+node_modules/
+dist/
+docs/
+*.vsix
+.env*
+.DS_Store
+Thumbs.db
