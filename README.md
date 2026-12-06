@@ -25,12 +25,14 @@ Modular VS Code extension that lets any MCP-compatible AI agent (Claude Code, An
 - **Outside VS Code (silent mode):** If no matching VS Code window is open, the bridge never routes to another project's window. Your agent works normally with only a single `vs_agent_connect` tool, and automatically enables VS Code tools via `notifications/tools/list_changed` the moment you open VS Code in that folder.
 - **Built-in Agent Instructions:** VS Agent sends MCP server `instructions` during `initialize`, so compatible agents automatically know when to use walkthroughs, diffs, and live example variables.
 
-## Architecture
+## Architecture & Roadmap
 
 - **`src/core/`** — Hardened local Streamable HTTP MCP server (no CORS, strict `Host`/`Origin` checks), `ToolRegistry`, `VsAgentModule`, atomic `SessionRegistry`, stable bridge installer, and `VS Agent: Configure Agents`.
 - **`src/bridge/stdioBridge.ts`** — Smart `stdio ↔ HTTP` bridge with multi-window discovery, event-driven `fs.watch`, `DISABLED` mode, and automatic reconnection.
 - **`src/modules/editor/`** — `editor_open_file`, `editor_highlight_range`, `editor_clear_highlights`, `editor_show_diff`, `editor_get_active_context`.
-- **`src/modules/walkthrough/`** — `walkthrough_create`, `walkthrough_navigate`, `walkthrough_update_step`, `walkthrough_get_state`, `walkthrough_close`, inline review cards, focused diffs, and Hover + ghost inline example variable values.
+- **`src/modules/walkthrough/`** — `walkthrough_create`, `walkthrough_list`, `walkthrough_open`, `walkthrough_navigate`, `walkthrough_update_step`, `walkthrough_get_state`, `walkthrough_close`, inline review cards, focused diffs, workspace history with SHA-1 stale detection, and Hover + ghost inline example variable values.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for technical details and [docs/ROADMAP.md](docs/ROADMAP.md) for upcoming modules.
 
 ## Updating After Code Changes
 
