@@ -1,0 +1,254 @@
+{
+  "name": "vs-agent",
+  "displayName": "VS Agent",
+  "description": "Modular MCP bridge that lets AI agents directly control VS Code: guided code walkthroughs, inline annotations, focused diffs, live example variable traces, and editor control.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "publisher": "Shonyr",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Shonyr/vs-agent.git"
+  },
+  "homepage": "https://github.com/Shonyr/vs-agent#readme",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "VS Agent",
+      "properties": {
+        "vsAgent.port": {
+          "type": "number",
+          "default": 49321,
+          "description": "Localhost port for the embedded MCP Streamable HTTP server."
+        },
+        "vsAgent.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start the local MCP server when VS Code opens."
+        },
+        "vsAgent.showInlineVariableValues": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show ghost inline variable values next to code during active walkthrough steps."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vs-agent",
+          "title": "VS Agent",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "vs-agent": [
+        {
+          "id": "vsAgent.walkthroughHistory",
+          "name": "Walkthroughs"
+        },
+        {
+          "id": "vsAgent.walkthroughSteps",
+          "name": "Walkthrough Steps"
+        },
+        {
+          "id": "vsAgent.walkthroughVariables",
+          "name": "Live Example Variables"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "vsAgent.configureAgents",
+        "title": "VS Agent: Configure Agents",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "vsAgent.startServer",
+        "title": "VS Agent: Start MCP Server",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vsAgent.stopServer",
+        "title": "VS Agent: Stop MCP Server",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "vsAgent.copyMcpConfig",
+        "title": "VS Agent: Copy MCP Client Config"
+      },
+      {
+        "command": "vsAgent.walkthrough.next",
+        "title": "Next Step",
+        "category": "VS Agent",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "vsAgent.walkthrough.previous",
+        "title": "Previous Step",
+        "category": "VS Agent",
+        "icon": "$(arrow-left)"
+      },
+      {
+        "command": "vsAgent.walkthrough.goToStep",
+        "title": "Go to Step",
+        "category": "VS Agent"
+      },
+      {
+        "command": "vsAgent.walkthrough.showDiff",
+        "title": "Show Step Diff",
+        "category": "VS Agent",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "vsAgent.walkthrough.toggleInlineValues",
+        "title": "Toggle Inline Variable Values",
+        "category": "VS Agent",
+        "icon": "$(symbol-variable)"
+      },
+      {
+        "command": "vsAgent.walkthrough.close",
+        "title": "Close Walkthrough",
+        "category": "VS Agent",
+        "icon": "$(close)"
+      },
+      {
+        "command": "vsAgent.walkthrough.openFromHistory",
+        "title": "Open Walkthrough",
+        "category": "VS Agent",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "vsAgent.walkthrough.deleteFromHistory",
+        "title": "Delete Walkthrough",
+        "category": "VS Agent",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "vsAgent.walkthrough.clearHistory",
+        "title": "Clear Walkthrough History",
+        "category": "VS Agent",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "vsAgent.editor.clearHighlights",
+        "title": "Clear All Highlights",
+        "category": "VS Agent"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "vsAgent.walkthrough.clearHistory",
+          "when": "view == vsAgent.walkthroughHistory",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vsAgent.walkthrough.previous",
+          "when": "view == vsAgent.walkthroughSteps",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vsAgent.walkthrough.next",
+          "when": "view == vsAgent.walkthroughSteps",
+          "group": "navigation@2"
+        },
+        {
+          "command": "vsAgent.walkthrough.showDiff",
+          "when": "view == vsAgent.walkthroughSteps && vsAgent.walkthrough.stepHasDiff",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vsAgent.walkthrough.toggleInlineValues",
+          "when": "view == vsAgent.walkthroughSteps",
+          "group": "navigation@4"
+        },
+        {
+          "command": "vsAgent.walkthrough.close",
+          "when": "view == vsAgent.walkthroughSteps",
+          "group": "navigation@5"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "vsAgent.walkthrough.openFromHistory",
+          "when": "view == vsAgent.walkthroughHistory && viewItem == walkthroughHistoryItem",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "vsAgent.walkthrough.deleteFromHistory",
+          "when": "view == vsAgent.walkthroughHistory && viewItem == walkthroughHistoryItem",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "vsAgent.walkthrough.deleteFromHistory",
+          "when": "view == vsAgent.walkthroughHistory && viewItem == walkthroughHistoryItem",
+          "group": "inline@1"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "vsAgent.walkthrough.previous",
+          "when": "commentController == vs-agent-walkthrough",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vsAgent.walkthrough.next",
+          "when": "commentController == vs-agent-walkthrough",
+          "group": "navigation@2"
+        },
+        {
+          "command": "vsAgent.walkthrough.showDiff",
+          "when": "commentController == vs-agent-walkthrough && vsAgent.walkthrough.stepHasDiff",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vsAgent.walkthrough.close",
+          "when": "commentController == vs-agent-walkthrough",
+          "group": "navigation@4"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "vsAgent.walkthrough.next",
+        "key": "alt+]",
+        "when": "vsAgent.walkthroughActive"
+      },
+      {
+        "command": "vsAgent.walkthrough.previous",
+        "key": "alt+[",
+        "when": "vsAgent.walkthroughActive"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && vsce package --no-dependencies -o vs-agent.vsix",
+    "reinstall": "npm run package && code --install-extension vs-agent.vsix --force"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "jsonc-parser": "^3.3.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.3.2",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
