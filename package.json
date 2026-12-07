@@ -39,6 +39,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show ghost inline variable values next to code during active walkthrough steps."
+        },
+        "vsAgent.allowOutsideWorkspace": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow agents to open or inspect files outside the open workspace folder(s)."
         }
       }
     },
@@ -222,12 +227,12 @@
     "keybindings": [
       {
         "command": "vsAgent.walkthrough.next",
-        "key": "alt+]",
+        "key": "alt+shift+right",
         "when": "vsAgent.walkthroughActive"
       },
       {
         "command": "vsAgent.walkthrough.previous",
-        "key": "alt+[",
+        "key": "alt+shift+left",
         "when": "vsAgent.walkthroughActive"
       }
     ]
@@ -236,7 +241,8 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "package": "npm run build && vsce package --no-dependencies -o vs-agent.vsix",
+    "vscode:prepublish": "npm run typecheck && npm run build",
+    "package": "vsce package --no-dependencies -o vs-agent.vsix",
     "reinstall": "npm run package && code --install-extension vs-agent.vsix --force"
   },
   "dependencies": {

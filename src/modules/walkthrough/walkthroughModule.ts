@@ -63,9 +63,9 @@ export class WalkthroughModule implements VsAgentModule {
       }
       if (opened.staleFiles.length > 0) {
         const n = opened.staleFiles.length;
-        const word = n === 1 ? 'archivo' : 'archivos';
+        const word = n === 1 ? 'file' : 'files';
         void vscode.window.showWarningMessage(
-          `El código cambió desde que se creó este walkthrough (${n} ${word}). Las líneas pueden no coincidir.`
+          `Code changed since this walkthrough was created (${n} ${word}). Line numbers may no longer match.`
         );
       }
       return opened;
@@ -120,11 +120,11 @@ export class WalkthroughModule implements VsAgentModule {
           return;
         }
         const confirm = await vscode.window.showWarningMessage(
-          `¿Eliminar todo el historial de walkthroughs de este proyecto (${items.length})?`,
+          `Clear all walkthrough history for this workspace (${items.length})?`,
           { modal: true },
-          'Limpiar'
+          'Clear'
         );
-        if (confirm === 'Limpiar') {
+        if (confirm === 'Clear') {
           this.store.clearHistory();
         }
       })

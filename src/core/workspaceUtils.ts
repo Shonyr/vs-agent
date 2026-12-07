@@ -11,22 +11,94 @@ export function getPrimaryWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isPathInsideFolder(targetPath: string, folderPath: string): boolean {
+  const target = normalizePathForCompare(targetPath);
+  const folder = normalizePathForCompare(folderPath);
+  return target === folder || target.startsWith(`${folder}${path.sep}`);
+}
+
+function assertAllowedPath(resolvedPath: string): void {
+  const allowOutside = vscode.workspace
+    .getConfiguration('vsAgent')
+    .get<boolean>('allowOutsideWorkspace', false);
+  if (allowOutside) {
+    return;
+  }
+
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length === 0) {
+    return;
+  }
+
+  const insideAny = folders.some((f) => isPathInsideFolder(resolvedPath, f.uri.fsPath));
+  if (!insideAny) {
+    throw new Error(
+      `Path "${resolvedPath}" is outside the open workspace folder(s). Add the folder to the workspace or enable "vsAgent.allowOutsideWorkspace".`
+    );
+  }
+}
+
 /**
- * Resolves either an absolute path or a path relative to the first workspace folder.
+ * Resolves either an absolute path or a path relative to any open workspace folder
+ * (supporting multi-root workspaces, including "<folderName>/..." prefixes).
  */
 export function resolveWorkspacePath(filePath: string): vscode.Uri {
   if (path.isAbsolute(filePath)) {
-    return vscode.Uri.file(filePath);
+    const resolved = path.resolve(filePath);
+    assertAllowedPath(resolved);
+    return vscode.Uri.file(resolved);
   }
-  const root = getPrimaryWorkspaceRoot();
-  if (!root) {
+
+  const folders = vscode.workspace.workspaceFolders ?? [];
+  if (folders.length === 0) {
     throw new Error(`Cannot resolve relative path "${filePath}": no workspace folder is open.`);
   }
-  return vscode.Uri.file(path.resolve(root, filePath));
+
+  // 1. Support "<folderName>/relative/path" in multi-root workspaces
+  const normalizedInput = filePath.replace(/\\/g, '/');
+  const slashIdx = normalizedInput.indexOf('/');
+  if (slashIdx > 0 && folders.length > 1) {
+    const firstSegment = normalizedInput.slice(0, slashIdx);
+    const rest = normalizedInput.slice(slashIdx + 1);
+    const namedFolder = folders.find((f) =>
+      process.platform === 'win32'
+        ? f.name.toLowerCase() === firstSegment.toLowerCase()
+        : f.name === firstSegment
+    );
+    if (namedFolder) {
+      const candidate = path.resolve(namedFolder.uri.fsPath, rest);
+      assertAllowedPath(candidate);
+      return vscode.Uri.file(candidate);
+    }
+  }
+
+  // 2. Check each workspace folder for an existing file
+  for (const folder of folders) {
+    const candidate = path.resolve(folder.uri.fsPath, filePath);
+    if (fs.existsSync(candidate)) {
+      assertAllowedPath(candidate);
+      return vscode.Uri.file(candidate);
+    }
+  }
+
+  // 3. Fallback to first workspace folder (e.g. for not-yet-created files)
+  const fallback = path.resolve(folders[0].uri.fsPath, filePath);
+  assertAllowedPath(fallback);
+  return vscode.Uri.file(fallback);
 }
 
+/**
+ * Returns a workspace-relative path, including the folder prefix in multi-root workspaces
+ * so identical relative paths across different roots do not collide.
+ */
 export function toWorkspaceRelativePath(uri: vscode.Uri): string {
-  return vscode.workspace.asRelativePath(uri, false);
+  const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+  return vscode.workspace.asRelativePath(uri, multiRoot);
 }
 
 /**
@@ -51,42 +123,68 @@ export type GitFileResult =
 
 /**
  * Reads a file's contents at a given git ref (e.g. "HEAD", "HEAD~1", "main"),
- * distinguishing between a genuinely new file in a valid repo/ref vs. git errors.
+ * validating the ref, working in monorepo subfolders, and forcing English git output.
  */
 export async function readFileAtGitRef(
   fileUri: vscode.Uri,
   gitRef: string
 ): Promise<GitFileResult> {
-  const folder = vscode.workspace.getWorkspaceFolder(fileUri);
-  const cwd = folder?.uri.fsPath ?? path.dirname(fileUri.fsPath);
-  const relPath = path.relative(cwd, fileUri.fsPath).split(path.sep).join('/');
+  const trimmedRef = gitRef.trim();
+  if (!trimmedRef || trimmedRef.startsWith('-') || /[\s\0]/.test(trimmedRef)) {
+    return {
+      kind: 'error',
+      message: `Invalid git ref "${gitRef}". Refs cannot be empty, contain whitespace, or start with "-".`,
+    };
+  }
+
+  const fileDir = path.dirname(fileUri.fsPath);
+  const cwd = fs.existsSync(fileDir)
+    ? fileDir
+    : (vscode.workspace.getWorkspaceFolder(fileUri)?.uri.fsPath ?? fileDir);
+  const gitEnv = { ...process.env, LC_ALL: 'C', LANG: 'C' };
+
+  let repoRoot: string;
+  try {
+    const { stdout } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
+      cwd,
+      env: gitEnv,
+      windowsHide: true,
+    });
+    repoRoot = stdout.trim();
+  } catch (err: unknown) {
+    const execErr = err as NodeJS.ErrnoException & { stderr?: string };
+    if (execErr.code === 'ENOENT') {
+      return { kind: 'error', message: 'git is not installed or not available on PATH.' };
+    }
+    const stderr = (execErr.stderr ?? execErr.message ?? '').trim();
+    if (stderr.toLowerCase().includes('not a git repository')) {
+      return { kind: 'error', message: 'This folder is not inside a git repository.' };
+    }
+    return { kind: 'error', message: stderr || 'Failed to locate git repository root.' };
+  }
+
+  const relPath = path.relative(repoRoot, fileUri.fsPath).split(path.sep).join('/');
 
   try {
-    const { stdout } = await execFileAsync('git', ['show', `${gitRef}:${relPath}`], {
-      cwd,
+    const { stdout } = await execFileAsync('git', ['show', '--end-of-options', `${trimmedRef}:${relPath}`], {
+      cwd: repoRoot,
+      env: gitEnv,
       maxBuffer: 10 * 1024 * 1024,
       windowsHide: true,
     });
     return { kind: 'found', content: stdout };
   } catch (err: unknown) {
     const execErr = err as NodeJS.ErrnoException & { stderr?: string };
-    if (execErr.code === 'ENOENT') {
-      return { kind: 'error', message: 'git is not installed or not available on PATH.' };
-    }
-
     const stderr = (execErr.stderr ?? execErr.message ?? '').trim();
     const lower = stderr.toLowerCase();
 
-    if (lower.includes('not a git repository')) {
-      return { kind: 'error', message: 'This folder is not inside a git repository.' };
-    }
     if (
       lower.includes('invalid object name') ||
       lower.includes('unknown revision') ||
       lower.includes('bad revision') ||
       lower.includes('ambiguous argument')
     ) {
-      return { kind: 'error', message: `Invalid git ref "${gitRef}": ${stderr}` };
+      return { kind: 'error', message: `Invalid git ref "${trimmedRef}": ${stderr}` };
     }
     if (
       lower.includes('does not exist in') ||
@@ -97,7 +195,7 @@ export async function readFileAtGitRef(
 
     return {
       kind: 'error',
-      message: stderr || `git show ${gitRef}:${relPath} failed.`,
+      message: stderr || `git show ${trimmedRef}:${relPath} failed.`,
     };
   }
 }
@@ -113,4 +211,3 @@ export function computeFileSha1(fileUri: vscode.Uri): string | undefined {
     return undefined;
   }
 }
-

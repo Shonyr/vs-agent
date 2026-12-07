@@ -50,6 +50,13 @@ function normalizeForCompare(p: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function writeFileAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 function inspectJsonMcpConfig(
   filePath: string,
   bridgePath: string
@@ -119,8 +126,7 @@ function upsertJsonMcpConfig(
     nextText += '\n';
   }
 
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, nextText, 'utf8');
+  writeFileAtomic(filePath, nextText);
 
   return status.exists ? 'updated' : 'configured';
 }
@@ -183,7 +189,7 @@ function upsertCodexConfig(
     nextContent = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
   }
 
-  fs.writeFileSync(filePath, nextContent, 'utf8');
+  writeFileAtomic(filePath, nextContent);
   return status.exists ? 'updated' : 'configured';
 }
 
