@@ -43,6 +43,14 @@ Avoid dictating file paths and line numbers in chat:
 - **Inline hunk actions:** `TextEditorDecorationType` + `CodeLens` (`✓ Accept | ✕ Reject | ? Explain`) directly above modified blocks.
 - **Topic-grouped changes:** group Git diffs by logical flow rather than alphabetical file order.
 
+### `changes` (Session Changes Panel)
+A persistent, manually opened **"Changes since checkpoint"** view (file list with `+N / −M` and a **Review** button that opens the native diff), similar to the review summary in agent-first IDEs, but for any MCP agent.
+- **What it adds over the native Source Control view:** the baseline is a checkpoint (taken when an agent session connects, or manually via a command), not `HEAD`, so it shows what changed *during this agent session/task* instead of everything since the last commit.
+- **Snapshot mechanism (extension-side, zero agent cost):** `git add -A` into a temporary index (`GIT_INDEX_FILE`) + `git write-tree` stores the full working tree as a tree object without touching the user's index, refs or history; the view diffs the working tree against that tree. Respects `.gitignore`; typically milliseconds.
+- **Requires Git:** the feature is disabled (view hidden, command unavailable) when the workspace is not a Git repository. No manual file-copy fallback.
+- **Agent tools optional:** v1 is UI-only (no new MCP tools). If agent access is added later (e.g. to generate a walkthrough of the changes), use a single tool that returns only a summary (`path`, `+N`, `−M`) and let the agent fetch individual diffs on demand.
+- **Known limitation:** cannot reliably separate the user's own edits from the agent's when both edit during the same session; acceptable for v1.
+
 ---
 
 ## Phase 5 — Runtime Debugging Bridge
@@ -52,6 +60,17 @@ Complement simulated walkthrough example traces with real runtime state:
 - `debug_set_breakpoints` / `debug_clear_breakpoints`
 - `debug_get_state`: inspect call stack and real variable values when paused at a breakpoint.
 - `debug_start_session`: launch an existing `.vscode/launch.json` configuration.
+
+---
+
+## To Review: Agent Context Budget
+
+Not a hard rule, but worth checking whenever a module adds MCP tools, since tool definitions are loaded into the agent's context on every turn whether used or not:
+- [ ] **Tool count:** prefer extending an existing tool with a parameter over adding a new tool.
+- [ ] **Descriptions:** keep tool descriptions and schemas short.
+- [ ] **Result size:** return summaries by default (counts, paths, ranges); let the agent request full content (e.g. a full diff) on demand.
+- [ ] **Extension-side work:** anything that can run inside the extension (Git snapshots, diffs, UI views) should not go through the agent at all.
+- [ ] **Audit existing tools** (`editor_*`, `walkthrough_*`) against the points above.
 
 ---
 
