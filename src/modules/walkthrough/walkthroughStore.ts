@@ -15,6 +15,7 @@ export interface WalkthroughStateSnapshot {
   currentStep: WalkthroughStep | undefined;
   inlineValuesEnabled: boolean;
   staleFiles: string[];
+  shouldReveal: boolean;
 }
 
 export interface WalkthroughHistorySummary {
@@ -123,7 +124,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.emit();
   }
 
-  public getSnapshot(): WalkthroughStateSnapshot {
+  public getSnapshot(shouldReveal = false): WalkthroughStateSnapshot {
     const entry = this.activeId ? this.history.get(this.activeId) : undefined;
     const wt = entry?.walkthrough;
     const step = wt ? wt.steps[this.currentStepIndex] : undefined;
@@ -133,6 +134,7 @@ export class WalkthroughStore implements vscode.Disposable {
       currentStep: step,
       inlineValuesEnabled: this.inlineValuesEnabled,
       staleFiles: this.activeStaleFiles,
+      shouldReveal,
     };
   }
 
@@ -176,7 +178,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.currentStepIndex = clampedIndex;
     this.activeStaleFiles = [];
     this.persist();
-    return this.emit();
+    return this.emit(true);
   }
 
   public openFromHistory(
@@ -202,7 +204,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.currentStepIndex = clampedIndex;
     this.activeStaleFiles = staleFiles;
     this.persist();
-    const snapshot = this.emit();
+    const snapshot = this.emit(true);
     return { snapshot, staleFiles };
   }
 
@@ -241,7 +243,7 @@ export class WalkthroughStore implements vscode.Disposable {
     entry.lastStepIndex = this.currentStepIndex;
     entry.lastOpenedAt = Date.now();
     this.persist();
-    return this.emit();
+    return this.emit(true);
   }
 
   public nextStep(): WalkthroughStateSnapshot | undefined {
@@ -255,7 +257,7 @@ export class WalkthroughStore implements vscode.Disposable {
     entry.lastStepIndex = this.currentStepIndex;
     entry.lastOpenedAt = Date.now();
     this.persist();
-    return this.emit();
+    return this.emit(true);
   }
 
   public previousStep(): WalkthroughStateSnapshot | undefined {
@@ -269,7 +271,7 @@ export class WalkthroughStore implements vscode.Disposable {
     entry.lastStepIndex = this.currentStepIndex;
     entry.lastOpenedAt = Date.now();
     this.persist();
-    return this.emit();
+    return this.emit(true);
   }
 
   public updateStep(
@@ -351,8 +353,8 @@ export class WalkthroughStore implements vscode.Disposable {
     void this.storage.update(HISTORY_STORAGE_KEY, items);
   }
 
-  private emit(): WalkthroughStateSnapshot {
-    const snap = this.getSnapshot();
+  private emit(shouldReveal = false): WalkthroughStateSnapshot {
+    const snap = this.getSnapshot(shouldReveal);
     void vscode.commands.executeCommand(
       'setContext',
       'vsAgent.walkthroughActive',

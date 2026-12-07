@@ -8,6 +8,7 @@ import { getPrimaryWorkspaceRoot } from './workspaceUtils.js';
 export class EmbeddedMcpServer {
   private server: http.Server | undefined;
   private activePort: number | undefined;
+  private startPromise: Promise<number> | undefined;
 
   constructor(
     private readonly registry: ToolRegistry,
@@ -30,28 +31,40 @@ export class EmbeddedMcpServer {
     if (this.server && this.activePort) {
       return this.activePort;
     }
+    if (this.startPromise) {
+      return this.startPromise;
+    }
 
+    this.startPromise = this.doStart(preferredPort).finally(() => {
+      this.startPromise = undefined;
+    });
+    return this.startPromise;
+  }
+
+  private async doStart(preferredPort: number): Promise<number> {
     const httpServer = http.createServer(async (req, res) => {
       await this.handleHttpRequest(req, res);
     });
 
     const boundPort = await new Promise<number>((resolve, reject) => {
-      httpServer.once('error', (err: NodeJS.ErrnoException) => {
-        if (err.code === 'EADDRINUSE') {
-          httpServer.listen(0, '127.0.0.1', () => {
-            const addr = httpServer.address();
-            if (addr && typeof addr === 'object') {
-              resolve(addr.port);
-            } else {
-              reject(new Error('Failed to resolve bound port'));
-            }
-          });
+      let triedFallback = false;
+
+      const onStartupError = (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE' && !triedFallback) {
+          triedFallback = true;
+          httpServer.listen(0, '127.0.0.1');
         } else {
+          httpServer.off('error', onStartupError);
           reject(err);
         }
-      });
+      };
 
-      httpServer.listen(preferredPort, '127.0.0.1', () => {
+      httpServer.on('error', onStartupError);
+      httpServer.once('listening', () => {
+        httpServer.off('error', onStartupError);
+        httpServer.on('error', (err) => {
+          console.error('[vs-agent] HTTP server error:', err);
+        });
         const addr = httpServer.address();
         if (addr && typeof addr === 'object') {
           resolve(addr.port);
@@ -59,6 +72,8 @@ export class EmbeddedMcpServer {
           resolve(preferredPort);
         }
       });
+
+      httpServer.listen(preferredPort, '127.0.0.1');
     });
 
     this.server = httpServer;
@@ -73,6 +88,7 @@ export class EmbeddedMcpServer {
     const srv = this.server;
     this.server = undefined;
     this.activePort = undefined;
+    srv.closeAllConnections?.();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 

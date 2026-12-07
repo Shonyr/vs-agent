@@ -122,7 +122,6 @@ export class HighlightManager implements vscode.Disposable {
 
       if (entry.hoverMessage) {
         const md = new vscode.MarkdownString(entry.hoverMessage);
-        md.isTrusted = true;
         option.hoverMessage = md;
       }
 

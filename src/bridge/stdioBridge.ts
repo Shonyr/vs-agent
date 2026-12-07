@@ -386,7 +386,9 @@ function startWatcherIfDisabled(): void {
 
 startWatcherIfDisabled();
 
-async function postToServer(url: string, body: string): Promise<void> {
+const FETCH_TIMEOUT_MS = 15_000;
+
+async function postToServer(url: string, body: string, msg: JsonRpcMessage): Promise<void> {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -394,9 +396,40 @@ async function postToServer(url: string, body: string): Promise<void> {
       Accept: 'application/json, text/event-stream',
     },
     body,
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
 
   const text = await response.text();
+
+  if (!response.ok) {
+    if (msg.id !== undefined) {
+      let detail = text.trim();
+      try {
+        const parsedErr = JSON.parse(detail) as { error?: { message?: string } | string };
+        if (typeof parsedErr.error === 'string') {
+          detail = parsedErr.error;
+        } else if (parsedErr.error?.message) {
+          detail = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw body text
+      }
+      writeJsonRpc({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: {
+          code: -32000,
+          message: `VS Agent server returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
+        },
+      });
+    } else {
+      process.stderr.write(
+        `[vs-agent-bridge] Server returned HTTP ${response.status} for notification.\n`
+      );
+    }
+    return;
+  }
+
   if (!text.trim()) {
     return;
   }
@@ -525,7 +558,7 @@ async function handleConnectedMessage(rawLine: string, msg: JsonRpcMessage): Pro
   const targetUrl = resolveCurrentUrlForState(state, options.sessionsDir);
 
   try {
-    await postToServer(targetUrl, rawLine);
+    await postToServer(targetUrl, rawLine, msg);
     return;
   } catch (firstErr) {
     // Retry once by re-discovering target if VS Code was reopened on a new PID/port
@@ -534,7 +567,7 @@ async function handleConnectedMessage(rawLine: string, msg: JsonRpcMessage): Pro
       if (rediscovered.kind === 'CONNECTED' && rediscovered.url !== targetUrl) {
         state = rediscovered;
         try {
-          await postToServer(rediscovered.url, rawLine);
+          await postToServer(rediscovered.url, rawLine, msg);
           return;
         } catch {
           // Fall through to structured error
@@ -587,7 +620,15 @@ const rl = readline.createInterface({
 
 let queue = Promise.resolve();
 rl.on('line', (line) => {
-  queue = queue.then(() => handleLine(line));
+  queue = queue
+    .then(() => handleLine(line))
+    .catch((err) => {
+      process.stderr.write(
+        `[vs-agent-bridge] Unhandled error processing message: ${
+          err instanceof Error ? err.message : String(err)
+        }\n`
+      );
+    });
 });
 
 rl.on('close', () => {

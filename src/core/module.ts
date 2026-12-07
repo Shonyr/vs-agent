@@ -26,7 +26,7 @@ export interface ToolRegistrar {
 }
 
 export function okResult(payload: unknown): ToolTextResult {
-  const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
   return {
     content: [{ type: 'text', text }],
   };
@@ -34,7 +34,7 @@ export function okResult(payload: unknown): ToolTextResult {
 
 export function errorResult(message: string): ToolTextResult {
   return {
-    content: [{ type: 'text', text: JSON.stringify({ error: message }, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
     isError: true,
   };
 }

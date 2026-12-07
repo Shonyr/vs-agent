@@ -86,10 +86,14 @@ All clients point to the same stable bridge path `~/.vs-agent/bin/stdio-bridge.j
 
 ```markdown
 ## VS Code Visual Guidance (`vs-agent` MCP)
-- When asked to explain a flow, review recent changes, or trace an example scenario, use `walkthrough_create` to guide the user step by step in execution/implementation order instead of listing file paths in chat.
-- Include `variables` (with `previousValue` and `note` when data transforms) whenever tracing an example scenario, and `diff` (`gitRef: "HEAD"`) when reviewing changes.
+- When asked to explain a flow, review recent changes, or trace an example scenario, prefer `walkthrough_create` to guide the user step by step in execution/implementation order instead of listing file paths in chat.
+- Include `variables` (with `previousValue` and `note` when data transforms) whenever tracing an example scenario.
+- When explaining changes you made, add `diff` ONLY to steps whose lines changed; context-only steps get no `diff`.
+- Choose `gitRef` by state: `HEAD` if uncommitted; the base branch (e.g. `main`) or prior commit if already committed. New files are detected automatically.
+- Never send `beforeContent` in a git repository; use it only outside git for small files.
+- Before creating a walkthrough the user refers to as previous ("the one from yesterday", "reopen..."), call `walkthrough_list` and reopen it with `walkthrough_open` instead of regenerating it.
 - When the user asks about the code they are currently viewing, call `walkthrough_get_state` and/or `editor_get_active_context` first.
-- Use `walkthrough_update_step` to enrich the active step live when the user asks follow-up questions or requests a concrete data example.
+- Use `walkthrough_update_step` to enrich the active step live when the user asks follow-up questions or requests concrete example data.
 ```
 
 ### Advanced: Direct Streamable HTTP (No Window Discovery)
@@ -98,5 +102,5 @@ If you prefer connecting directly to a single fixed window without `stdio-bridge
 
 ## Shortcuts (when a walkthrough is active)
 
-- `Alt + ]` — Next step
-- `Alt + [` — Previous step
+- `Alt + Shift + Right` — Next step
+- `Alt + Shift + Left` — Previous step

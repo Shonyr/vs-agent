@@ -20,21 +20,21 @@ const WALKTHROUGH_HIGHLIGHT_ID = 'walkthrough:active-step';
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 60) {
-    return 'ahora';
+    return 'just now';
   }
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) {
-    return `hace ${diffMin}m`;
+    return `${diffMin}m ago`;
   }
   const diffHours = Math.floor(diffMin / 60);
   if (diffHours < 24) {
-    return `hace ${diffHours}h`;
+    return `${diffHours}h ago`;
   }
   const diffDays = Math.floor(diffHours / 24);
   if (diffDays === 1) {
-    return 'ayer';
+    return 'yesterday';
   }
-  return `hace ${diffDays}d`;
+  return `${diffDays}d ago`;
 }
 
 export class HistoryTreeItem extends vscode.TreeItem {
@@ -47,8 +47,8 @@ export class HistoryTreeItem extends vscode.TreeItem {
     this.walkthroughId = wt.id;
     this.contextValue = 'walkthroughHistoryItem';
 
-    const stepWord = wt.steps.length === 1 ? 'paso' : 'pasos';
-    const staleTag = staleFiles.length > 0 ? ' · desactualizado' : '';
+    const stepWord = wt.steps.length === 1 ? 'step' : 'steps';
+    const staleTag = staleFiles.length > 0 ? ' · stale' : '';
     this.description = `${wt.steps.length} ${stepWord} · ${formatRelativeTime(entry.lastOpenedAt)}${staleTag}`;
 
     if (staleFiles.length > 0) {
@@ -61,16 +61,16 @@ export class HistoryTreeItem extends vscode.TreeItem {
 
     const md = new vscode.MarkdownString();
     md.supportThemeIcons = true;
-    md.appendMarkdown(`**${wt.title}**${active ? ' *(activo)*' : ''}\n\n`);
+    md.appendMarkdown(`**${wt.title}**${active ? ' *(active)*' : ''}\n\n`);
     if (wt.scenario) {
-      md.appendMarkdown(`**Escenario:** ${wt.scenario}\n\n`);
+      md.appendMarkdown(`**Scenario:** ${wt.scenario}\n\n`);
     }
     if (wt.description) {
       md.appendMarkdown(`${wt.description}\n\n`);
     }
     if (staleFiles.length > 0) {
       md.appendMarkdown(
-        `$(warning) **Desactualizado:** ${staleFiles.length} archivo(s) modificados desde la creación:\n`
+        `$(warning) **Stale:** ${staleFiles.length} file(s) modified since creation:\n`
       );
       for (const f of staleFiles) {
         md.appendMarkdown(`- \`${f}\`\n`);
@@ -117,7 +117,7 @@ class StepTreeItem extends vscode.TreeItem {
     super(`${index + 1}. ${step.title}`, vscode.TreeItemCollapsibleState.None);
     this.description = `${path.basename(step.filePath)}:${step.startLine}`;
     const staleNotice = isStale
-      ? '\n\n$(warning) *Archivo modificado desde la creación del walkthrough*'
+      ? '\n\n$(warning) *File modified since walkthrough creation*'
       : '';
     const md = new vscode.MarkdownString(
       `**${step.title}**\n\n\`${step.filePath}:${step.startLine}\`${staleNotice}\n\n${step.explanation}`
@@ -233,6 +233,7 @@ export class WalkthroughUI implements vscode.Disposable {
   private readonly statusBarItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private activeStepUri: vscode.Uri | undefined;
+  private renderSeq = 0;
 
   constructor(
     private readonly store: WalkthroughStore,
@@ -275,6 +276,8 @@ export class WalkthroughUI implements vscode.Disposable {
   }
 
   public async renderSnapshot(snap: WalkthroughStateSnapshot): Promise<void> {
+    const seq = ++this.renderSeq;
+
     if (!snap.walkthrough || !snap.currentStep) {
       this.clearVisuals();
       return;
@@ -286,15 +289,24 @@ export class WalkthroughUI implements vscode.Disposable {
 
     try {
       const uri = resolveWorkspacePath(step.filePath);
-      this.activeStepUri = uri;
       const doc = await vscode.workspace.openTextDocument(uri);
-      const editor = await vscode.window.showTextDocument(doc, {
-        preview: false,
-        preserveFocus: false,
-      });
+      if (seq !== this.renderSeq) {
+        return;
+      }
 
+      this.activeStepUri = uri;
       const range = toLineRange(doc, step.startLine, step.endLine);
-      editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+
+      if (snap.shouldReveal) {
+        const editor = await vscode.window.showTextDocument(doc, {
+          preview: false,
+          preserveFocus: false,
+        });
+        if (seq !== this.renderSeq) {
+          return;
+        }
+        editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+      }
 
       this.highlights.setHighlight({
         id: WALKTHROUGH_HIGHLIGHT_ID,
@@ -308,9 +320,12 @@ export class WalkthroughUI implements vscode.Disposable {
       this.applyInlineVariableDecorations(snap);
 
       this.statusBarItem.text = `$(compass) ${snap.walkthrough.title} (${stepNumber}/${total}) →`;
-      this.statusBarItem.tooltip = `${step.title}\nClick or press Alt+] for next step, Alt+[ for previous.`;
+      this.statusBarItem.tooltip = `${step.title}\nClick or press Alt+Shift+Right for next step, Alt+Shift+Left for previous.`;
       this.statusBarItem.show();
     } catch (err) {
+      if (seq !== this.renderSeq) {
+        return;
+      }
       void vscode.window.showErrorMessage(
         `VS Agent: Could not open step "${step.title}" (${step.filePath}): ${
           err instanceof Error ? err.message : String(err)
@@ -329,7 +344,7 @@ export class WalkthroughUI implements vscode.Disposable {
     const step = snap.currentStep;
     const diffSpec = step.diff;
     if (!diffSpec) {
-      void vscode.window.showInformationMessage('Este paso no tiene cambios asociados.');
+      void vscode.window.showInformationMessage('VS Agent: This step has no associated changes.');
       return;
     }
 
@@ -397,7 +412,6 @@ export class WalkthroughUI implements vscode.Disposable {
     const total = wt.steps.length;
 
     const md = new vscode.MarkdownString();
-    md.isTrusted = true;
     md.supportThemeIcons = true;
 
     md.appendMarkdown(`### ${step.title}\n\n`);
