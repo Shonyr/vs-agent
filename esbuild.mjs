@@ -1,5 +1,7 @@
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
+import Module from 'module';
+import * as path from 'path';
 
 const watch = process.argv.includes('--watch');
 const pkg = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -12,6 +14,7 @@ const extensionConfig = {
   external: ['vscode'],
   format: 'cjs',
   platform: 'node',
+  mainFields: ['module', 'main'],
   target: 'node20',
   sourcemap: true,
   logLevel: 'info',
@@ -24,6 +27,7 @@ const bridgeConfig = {
   outfile: 'dist/stdio-bridge.js',
   format: 'cjs',
   platform: 'node',
+  mainFields: ['module', 'main'],
   target: 'node20',
   sourcemap: true,
   define: {
@@ -34,6 +38,41 @@ const bridgeConfig = {
   },
   logLevel: 'info',
 };
+
+function verifySelfContainedBundle(bundleRelPath, allowedExternals = []) {
+  const bundleAbsPath = path.resolve(bundleRelPath);
+  const allowed = new Set(allowedExternals);
+  const origLoad = Module._load;
+
+  const vscodeStub = {
+    TreeItem: class {},
+  };
+
+  Module._load = function (request, parent, isMain) {
+    if (request === bundleAbsPath) {
+      return origLoad.apply(this, arguments);
+    }
+    if (allowed.has(request)) {
+      return request === 'vscode' ? vscodeStub : {};
+    }
+    if (!Module.isBuiltin(request)) {
+      throw new Error(
+        `Bundle "${bundleRelPath}" has an unbundled external require("${request}").`
+      );
+    }
+    return origLoad.apply(this, arguments);
+  };
+
+  try {
+    const req = Module.createRequire(import.meta.url);
+    const loaded = req(bundleAbsPath);
+    if (typeof loaded.activate !== 'function') {
+      throw new Error(`Bundle "${bundleRelPath}" did not export an activate() function.`);
+    }
+  } finally {
+    Module._load = origLoad;
+  }
+}
 
 async function main() {
   if (watch) {
@@ -46,6 +85,7 @@ async function main() {
       esbuild.build(extensionConfig),
       esbuild.build(bridgeConfig),
     ]);
+    verifySelfContainedBundle('dist/extension.js', ['vscode']);
   }
 }
 
