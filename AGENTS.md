@@ -13,6 +13,7 @@
 - **No embeddings indexing** — handled by the harness and VS Code's warm LSP (`code_symbols`).
 
 ## Engineering Principles & Agent Context Budget
+- **Plug-and-play first:** installing the extension should require near-zero manual setup. Automate agent registration, server lifecycle, window discovery, and safe defaults inside VS Code so new features work out of the box without manual config editing.
 - **Pragmatic, zero overengineering:** solve real pain points cleanly; avoid boilerplate/enterprise ceremony unless explicitly requested.
 - **Keep MCP context overhead low** (target ceiling: ≤ 16–18 active tools across all phases; `DISABLED` mode outside VS Code stays ~120 tokens):
   - Consolidate related operations with shared inputs using an `action` parameter (never create confusing "god tools" that trigger retries).
