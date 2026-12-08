@@ -22,6 +22,7 @@ Leverage VS Code's warm Language Server (LSP) instead of forcing agents to `grep
 - `diagnostics_get_problems`: read live errors/warnings from the Problems panel.
 - `symbols_get_outline`, `symbols_find_references`, `symbols_get_definition`, `symbols_call_hierarchy`: compiler-accurate symbol navigation and call graphs.
 - **Quick Fix in the editor (`CodeActionProvider` + `HoverProvider`):** *"Fix / Explain with VS Agent"* on hover and `Ctrl+.`. Pre-fills the prompt in a bound/detected integrated terminal (without pressing `Enter`), or focuses the chat panel + copies the structured prompt to clipboard and queues it in `diagnostics_get_pending_fixes`.
+- **Failed terminal command capture (Terminal Shell Integration):** command *"Send Last Failed Command to Agent"* that captures the command, exit code, and trailing error output from your integrated terminal and hands it off using the same pre-fill / clipboard flow (0 new MCP tools required for v1).
 
 ### `pins`
 Avoid dictating file paths and line numbers in chat:
@@ -52,6 +53,7 @@ Avoid dictating file paths and line numbers in chat:
 A persistent, manually opened **"Changes since checkpoint"** view (file list with `+N / −M` and a **Review** button that opens the native diff), similar to the review summary in agent-first IDEs, but for any MCP agent.
 - **What it adds over the native Source Control view:** the baseline is a checkpoint (taken when an agent session connects, or manually via a command), not `HEAD`, so it shows what changed *during this agent session/task* instead of everything since the last commit.
 - **Snapshot mechanism (extension-side, zero agent cost):** `git add -A` into a temporary index (`GIT_INDEX_FILE`) + `git write-tree` stores the full working tree as a tree object without touching the user's index, refs or history; the view diffs the working tree against that tree. Respects `.gitignore`; typically milliseconds.
+- **Restore to checkpoint:** revert a single file or the full workspace back to a saved checkpoint tree (with explicit confirmation), giving Cline-like rollback safety for any MCP agent.
 - **Requires Git:** the feature is disabled (view hidden, command unavailable) when the workspace is not a Git repository. No manual file-copy fallback.
 - **Agent tools optional:** v1 is UI-only (no new MCP tools). If agent access is added later (e.g. to generate a walkthrough of the changes), use a single tool that returns only a summary (`path`, `+N`, `−M`) and let the agent fetch individual diffs on demand.
 - **Known limitation:** cannot reliably separate the user's own edits from the agent's when both edit during the same session; acceptable for v1.
