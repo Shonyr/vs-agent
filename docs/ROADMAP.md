@@ -9,7 +9,7 @@ Planned modular extensions to expand `vs-agent` into a complete human ↔ agent 
 ### `walkthrough` & `editor` (v0.1 Polish, Dual-Pane & Persistence)
 - **v0.1 usability & context-budget polish (0 new MCP tools):**
   - Validate file paths and line bounds on `walkthrough_create` (returning warnings instead of failing silently) and allow updating `filePath` / `startLine` / `endLine` in `walkthrough_update_step`.
-  - Return compact summaries from `walkthrough_navigate` and `walkthrough_update_step` instead of echoing the full step payload.
+  - Return compact summaries from `walkthrough_navigate` and `walkthrough_update_step` instead of echoing the full step payload, cap `openTabs` in `editor_get_active_context`, and tighten verbose tool descriptions.
   - Show a subtle status bar indicator when standalone `editor_highlight_range` highlights are active (click to clear).
 - **Rich inline cards (`supportHtml = true`):** theme-safe typed badges/callouts (`info`, `warning`, `tip`, `breaking`, `new`), collapsible `<details>` blocks for large example payloads, and clickable `Flow / Calls` links that jump directly to symbols or steps.
 - **Dual-pane comparative walkthroughs (side-by-side flows):** optional `panes: { leftLabel, rightLabel }` + per-step `secondary` target opening `ViewColumn.One` and `ViewColumn.Two` in sync (`Alt+Shift+Right` / `Alt+Shift+Left` advance both panes together). Designed for **Legacy ↔ Migration** (e.g. VB6 ↔ Java), **Frontend ↔ Backend**, or **v1 ↔ v2** refactors:
@@ -21,11 +21,11 @@ Planned modular extensions to expand `vs-agent` into a complete human ↔ agent 
   - **Export / Import anywhere:** *Export to File...* (`.json` or `.md` for PRs/docs) and *Import from File...* via native VS Code file dialogs.
   - **Ask Agent to Update (stale recovery):** action on stale warnings and history items that pre-fills the integrated terminal or copies a compact prompt (`id` + `staleFiles`) so the agent refreshes lines/explanations in place (and syncs back to the repo `.json` if file-backed).
 
-### `diagnostics` & `symbols`
+### `diagnostics` & `symbols` (2 consolidated MCP tools)
 Leverage VS Code's warm Language Server (LSP) instead of forcing agents to `grep` or re-run full builds:
-- `diagnostics_get_problems`: read live errors/warnings from the Problems panel.
-- `symbols_get_outline`, `symbols_find_references`, `symbols_get_definition`, `symbols_call_hierarchy`: compiler-accurate symbol navigation and call graphs.
-- **Quick Fix in the editor (`CodeActionProvider` + `HoverProvider`):** *"Fix / Explain with VS Agent"* on hover and `Ctrl+.`. Pre-fills the prompt in a bound/detected integrated terminal (without pressing `Enter`), or focuses the chat panel + copies the structured prompt to clipboard and queues it in `diagnostics_get_pending_fixes`.
+- `code_diagnostics({ action: 'problems' | 'pending_fixes', ... })`: read live errors/warnings from the Problems panel (capped summary by default) or fetch queued Quick Fix items.
+- `code_symbols({ action: 'outline' | 'references' | 'definition' | 'call_hierarchy', ... })`: compiler-accurate symbol navigation and call graphs.
+- **Quick Fix in the editor (`CodeActionProvider` + `HoverProvider`):** *"Fix / Explain with VS Agent"* on hover and `Ctrl+.`. Pre-fills the prompt in a bound/detected integrated terminal (without pressing `Enter`), or focuses the chat panel + copies the structured prompt to clipboard and queues it for `code_diagnostics(action: 'pending_fixes')`.
 - **Failed terminal command capture (Terminal Shell Integration):** command *"Send Last Failed Command to Agent"* that captures the command, exit code, and trailing error output from your integrated terminal and hands it off using the same pre-fill / clipboard flow (0 new MCP tools required for v1).
 
 ### `pins`
@@ -49,7 +49,7 @@ Avoid dictating file paths and line numbers in chat:
 ## Phase 4 — Bidirectional Code Review
 
 ### `review`
-- **Human → Agent inline comments:** leave PR-style comments on lines in VS Code with a **"Send N Pending Comments"** batch action (like GitHub *Submit Review*); the agent reads them via `review_get_comments` and resolves them via `review_resolve_comment`.
+- **Human → Agent inline comments (`review_comments({ action: 'list' | 'resolve', ... })`):** leave PR-style comments on lines in VS Code with a **"Send N Pending Comments"** batch action (like GitHub *Submit Review*); the agent reads and resolves them through a single consolidated tool.
 - **Proposed edits with confirmation (`editor_propose_edit`):** optional flow where the agent proposes a targeted edit without writing to disk yet, showing inline `CodeLens` (`✓ Accept | ✕ Reject | ⇄ Preview Diff`) or a virtual `current ↔ proposed` diff; accepting applies a native `WorkspaceEdit` (full `Ctrl+Z` undo support).
 - **Inline hunk actions:** `TextEditorDecorationType` + `CodeLens` (`✓ Accept | ✕ Reject | ? Explain`) directly above modified blocks.
 - **Topic-grouped changes:** group Git diffs by logical flow rather than alphabetical file order.
@@ -67,11 +67,11 @@ A persistent, manually opened **"Changes since checkpoint"** view (file list wit
 
 ## Phase 5 — Runtime Debugging Bridge
 
-### `debug`
-Complement simulated walkthrough example traces with real runtime state:
-- `debug_set_breakpoints` / `debug_clear_breakpoints` (tracks agent-created breakpoints separately so clearing never removes the user's own breakpoints).
-- `debug_get_state`: inspect call stack and real variable values when paused at a breakpoint.
-- `debug_start_session`: launch an existing `.vscode/launch.json` configuration.
+### `debug` (1 consolidated MCP tool, optional module)
+Complement simulated walkthrough example traces with real runtime state via `debug_control({ action: 'set_breakpoints' | 'clear_breakpoints' | 'get_state' | 'start', ... })`:
+- Batch `set_breakpoints` / `clear_breakpoints` (tracks agent-created breakpoints separately so clearing never removes the user's own breakpoints).
+- `get_state`: inspect call stack and real variable values when paused at a breakpoint (capped depth/items).
+- `start`: launch an existing `.vscode/launch.json` configuration.
 
 ---
 
@@ -84,14 +84,16 @@ Ideas worth keeping on the radar once the core phases are solid:
 
 ---
 
-## To Review: Agent Context Budget
+## Agent Context Budget (Design Rules)
 
-Not a hard rule, but worth checking whenever a module adds MCP tools, since tool definitions are loaded into the agent's context on every turn whether used or not:
-- [ ] **Tool count:** prefer extending an existing tool with a parameter over adding a new tool.
-- [ ] **Descriptions:** keep tool descriptions and schemas short.
-- [ ] **Result size:** return summaries by default (counts, paths, ranges); let the agent request full content (e.g. a full diff) on demand.
-- [ ] **Extension-side work:** anything that can run inside the extension (Git snapshots, diffs, UI views) should not go through the agent at all.
-- [ ] **Audit existing tools** (`editor_*`, `walkthrough_*`) against the points above.
+MCP tool definitions are sent on every turn (cached as static prefix by modern providers), while tool **responses** accumulate in conversation history and are re-read on every subsequent turn. Every module must follow these rules to stay lightweight (~16–18 active tools max across all phases, ~120 tokens in `DISABLED` mode):
+
+- **Consolidate by shared-shape domain (`action` parameter), never into "god tools":** group related operations that share inputs (e.g. `code_symbols`, `code_diagnostics`, `review_comments`, `debug_control`), keeping schemas simple so models don't waste tokens on parameter retries.
+- **Per-module Settings toggles (`vsAgent.modules.<name>`):** optional/occasional modules (e.g. `debug`, `review`) can be disabled in VS Code Settings so they register **0 tools**. Never toggle `tools/list` dynamically mid-session — keep it stable to preserve provider **prompt caching**.
+- **Zero-echo, capped responses:** return compact JSON summaries (never echo back full inputs like `explanation`/`variables` the agent just sent) and enforce hard caps (`maxItems`, `maxChars`, capped `openTabs`) with detail fetched on demand.
+- **Short descriptions & batch inputs:** keep tool/parameter descriptions to 1–2 crisp sentences and support batch operations (`steps[]`, `breakpoints[]`) to avoid extra round-trips.
+- **Extension-side first:** anything purely local/UI (`changes` checkpoints/restore, walkthrough pin/export, Quick Fix, failed terminal capture) runs inside the extension with **0 MCP tools**.
+- **v0.1 audit (scheduled in Phase 2):** tighten `walkthrough_navigate`/`walkthrough_update_step` payloads, cap `editor_get_active_context.openTabs`, and trim verbose schema descriptions.
 
 ---
 
