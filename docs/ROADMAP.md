@@ -8,9 +8,14 @@ Planned modular extensions to expand `vs-agent` into a complete human ↔ agent 
 
 ### `walkthrough` (UI Polish & Dual-Pane Comparative Mode)
 - **Rich inline cards (`supportHtml = true`):** theme-safe typed badges/callouts (`info`, `warning`, `tip`, `breaking`, `new`), collapsible `<details>` blocks for large example payloads, and clickable `Flow / Calls` links that jump directly to symbols or steps.
-- **Dual-pane comparative walkthroughs (side-by-side flows):** optional `panes: { leftLabel, rightLabel }` + per-step `secondary` target opening `ViewColumn.One` and `ViewColumn.Two` in sync (`Alt+]` / `Alt+[` advance both panes together). Designed for **Legacy ↔ Migration** (e.g. VB6 ↔ Java), **Frontend ↔ Backend**, or **v1 ↔ v2** refactors:
+- **Dual-pane comparative walkthroughs (side-by-side flows):** optional `panes: { leftLabel, rightLabel }` + per-step `secondary` target opening `ViewColumn.One` and `ViewColumn.Two` in sync (`Alt+Shift+Right` / `Alt+Shift+Left` advance both panes together). Designed for **Legacy ↔ Migration** (e.g. VB6 ↔ Java), **Frontend ↔ Backend**, or **v1 ↔ v2** refactors:
   - Distinct highlight colors per side (e.g. amber/purple left, blue/green right) and a single unified narrative card to avoid visual clutter.
   - Supports asymmetric steps (when logic was removed or newly introduced on one side) and cross-project/multi-root paths with per-file SHA-1 stale detection on both sides.
+- **Pinned, shareable & updatable walkthroughs (0 new MCP tools):**
+  - **Pin (`pinned: true`):** pinned local walkthroughs stay at the top of the **Walkthroughs** view and are protected from the 20-entry limit and *Clear History*.
+  - **Save to Repo & auto-discovery:** saves a portable `schemaVersion: 1` JSON (relative paths, no `beforeContent`) into a user-configurable folder (`vsAgent.walkthroughsDir`, default `.vs-agent/walkthroughs`, created only on demand; prompts for target folder in multi-root). Repo walkthroughs load automatically in the **Walkthroughs** view while keeping personal `lastStepIndex` in `workspaceState` so browsing never dirties Git.
+  - **Export / Import anywhere:** *Export to File...* (`.json` or `.md` for PRs/docs) and *Import from File...* via native VS Code file dialogs.
+  - **Ask Agent to Update (stale recovery):** action on stale warnings and history items that pre-fills the integrated terminal or copies a compact prompt (`id` + `staleFiles`) so the agent refreshes lines/explanations in place (and syncs back to the repo `.json` if file-backed).
 
 ### `diagnostics` & `symbols`
 Leverage VS Code's warm Language Server (LSP) instead of forcing agents to `grep` or re-run full builds:
