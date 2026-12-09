@@ -130,6 +130,27 @@ describe('validateStepLocation', () => {
     assert.match(warnings[0], /startLine \(2\) is blank.*L3 "export function run\(\) \{"/);
     assert.match(warnings[1], /endLine \(6\) is blank.*L5 "\}"/);
   });
+
+  it('warns when step callouts have inverted or out-of-bounds ranges', () => {
+    const warnings = validateStepLocation(
+      {
+        title: 'With callouts',
+        filePath: 'src/app.ts',
+        startLine: 1,
+        endLine: 20,
+        explanation: '...',
+        callouts: [
+          { label: 'Inverted', startLine: 15, endLine: 10 },
+          { label: 'OutOfBounds', startLine: 25 },
+        ],
+      },
+      1,
+      okFile(20)
+    );
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /callout "Inverted" endLine \(10\) is less than startLine \(15\)/);
+    assert.match(warnings[1], /callout "OutOfBounds" startLine \(25\) exceeds line count \(20\)/);
+  });
 });
 
 describe('summarizeStep', () => {

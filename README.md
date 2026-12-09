@@ -88,6 +88,7 @@ All clients point to the same stable bridge path `~/.vs-agent/bin/stdio-bridge.j
 ## VS Code Visual Guidance (`vs-agent` MCP)
 - When asked to explain a flow, review recent changes, or trace an example scenario, prefer `walkthrough_create` to guide the user step by step in execution/implementation order instead of listing file paths in chat.
 - Prefer setting `symbol` (e.g. `"ClassName.method"` or `"fnName"`) on walkthrough steps covering a function, method, or class so VS Code resolves exact lines via LSP without re-reading files.
+- For long steps with critical sub-blocks, attach `callouts` (referenced in `explanation` via `[[id]]`) and optional `badge` (`info`, `warning`, `tip`, `breaking`, `new`) so the reader can jump directly to key spots.
 - Include `variables` (with `previousValue` and `note` when data transforms) whenever tracing an example scenario.
 - When explaining changes you made, add `diff` ONLY to steps whose lines changed; context-only steps get no `diff`.
 - Choose `gitRef` by state: `HEAD` if uncommitted; the base branch (e.g. `main`) or prior commit if already committed. New files are detected automatically.

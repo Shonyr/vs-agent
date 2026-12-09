@@ -133,6 +133,12 @@
         "icon": "$(close)"
       },
       {
+        "command": "vsAgent.walkthrough.dismissCalloutCard",
+        "title": "Close Callout Card",
+        "category": "VS Agent",
+        "icon": "$(close)"
+      },
+      {
         "command": "vsAgent.walkthrough.openFromHistory",
         "title": "Open Walkthrough",
         "category": "VS Agent",
@@ -297,6 +303,11 @@
           "command": "vsAgent.walkthrough.close",
           "when": "commentController == vs-agent-walkthrough",
           "group": "navigation@4"
+        },
+        {
+          "command": "vsAgent.walkthrough.dismissCalloutCard",
+          "when": "commentController == vs-agent-walkthrough-callout",
+          "group": "navigation@1"
         },
         {
           "command": "vsAgent.editor.hideHighlightCard",
