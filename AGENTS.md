@@ -21,8 +21,15 @@
   - Return compact, zero-echo JSON summaries with hard caps (`maxItems`, `maxChars`, capped `openTabs`) — never echo back inputs the agent just sent.
   - Keep purely local/UI features inside the extension with **0 MCP tools**.
 
+## VS Code UX Consistency
+- **Follow official VS Code UX conventions** so every feature feels native rather than bolted-on:
+  - **In-editor first, never steal the sidebar:** developers usually keep Explorer or Source Control open; keep primary reading/review controls inside the editor and let users open the VS Agent Activity Bar on demand.
+  - **Status Bar = ambient state + focus target:** show only subtle indicators for active editor-affecting state (hidden when inactive) whose click focuses the corresponding VS Agent view (`*.focus`); never put orphan toolbar action buttons (like a standalone `✕`) in the Status Bar.
+  - **Conditional transient views (`when` clauses):** hide temporary sidebar views (e.g. `Highlights`) when empty so the VS Agent sidebar never feels cramped; avoid duplicating the same management UI in both a QuickPick and a TreeView.
+  - **Prefer inline banners over passive toasts:** reserve `showWarningMessage` / `showInformationMessage` popups for errors or actionable prompts — never show passive warning toasts when the state is already visible inline (cards, icons, tooltips).
+
 ## Architecture & Build Invariants
-- **Structure:** `src/core/` (HTTP MCP server, registry, sessions, bridge installer, agent configurator, workspace/git utils), `src/bridge/stdioBridge.ts` (multi-window auto-discovery + `DISABLED` mode), `src/modules/<name>/` (`VsAgentModule`).
+- **Structure:** `src/core/` (HTTP MCP server, registry, sessions, bridge installer, agent configurator, `HighlightManager`, `DiffService`, workspace/git/text utils), `src/bridge/stdioBridge.ts` (multi-window auto-discovery + `DISABLED` mode), `src/modules/<name>/` (`VsAgentModule`), `test/` (`node --test`).
 - **Build check (`esbuild.mjs`):** `npm run build` runs `verifySelfContainedBundle('dist/extension.js', ['vscode'])` using a minimal `vscodeStub`. Update `vscodeStub` if a top-level class inherits from a new `vscode` base class. `npm run package` runs `typecheck` + `build` via `vscode:prepublish`.
 - **Security & reliability invariants:**
   - Localhost HTTP server: no CORS, strict `Host`/`Origin` 403 checks, `closeAllConnections()` on stop.

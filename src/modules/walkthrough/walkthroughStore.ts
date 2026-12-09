@@ -24,66 +24,77 @@ export interface WalkthroughHistorySummary {
   staleFiles: string[];
 }
 
-function normalizeStepFileKey(filePath: string): string {
+export interface StaleState {
+  staleFiles: string[];
+  staleStepIndices: Set<number>;
+}
+
+function resolveStepFileHash(filePath: string): { key: string; hash: string | undefined } {
   try {
     const uri = resolveWorkspacePath(filePath);
-    return toWorkspaceRelativePath(uri);
+    const key = toWorkspaceRelativePath(uri);
+    const hash = computeFileSha1(uri);
+    return { key, hash };
   } catch {
-    return filePath;
+    return { key: filePath, hash: undefined };
   }
 }
 
-function computeHashesForSteps(steps: WalkthroughStep[]): Record<string, string> {
-  const hashes: Record<string, string> = {};
+function computeHashesForSteps(steps: WalkthroughStep[]): {
+  fileHashes: Record<string, string>;
+  stepHashes: (string | undefined)[];
+} {
+  const fileHashes: Record<string, string> = {};
+  const cache = new Map<string, { key: string; hash: string | undefined }>();
+  const stepHashes: (string | undefined)[] = [];
+
   for (const step of steps) {
-    try {
-      const uri = resolveWorkspacePath(step.filePath);
-      const key = toWorkspaceRelativePath(uri);
-      if (hashes[key] !== undefined) {
-        continue;
+    let resolved = cache.get(step.filePath);
+    if (!resolved) {
+      resolved = resolveStepFileHash(step.filePath);
+      cache.set(step.filePath, resolved);
+    }
+    if (resolved.hash !== undefined) {
+      fileHashes[resolved.key] = resolved.hash;
+    }
+    stepHashes.push(resolved.hash);
+  }
+
+  return { fileHashes, stepHashes };
+}
+
+export function computeStaleState(entry: WalkthroughHistoryEntry): StaleState {
+  const staleFiles: string[] = [];
+  const staleFileSet = new Set<string>();
+  const staleStepIndices = new Set<number>();
+  const cache = new Map<string, { key: string; hash: string | undefined }>();
+
+  for (let i = 0; i < entry.walkthrough.steps.length; i++) {
+    const step = entry.walkthrough.steps[i];
+    let resolved = cache.get(step.filePath);
+    if (!resolved) {
+      resolved = resolveStepFileHash(step.filePath);
+      cache.set(step.filePath, resolved);
+    }
+
+    const { key, hash: currentHash } = resolved;
+    const savedHash =
+      entry.stepHashes !== undefined ? entry.stepHashes[i] : entry.fileHashes[key];
+
+    if (currentHash === undefined || (savedHash !== undefined && savedHash !== currentHash)) {
+      staleStepIndices.add(i);
+      if (!staleFileSet.has(key)) {
+        staleFileSet.add(key);
+        staleFiles.push(key);
       }
-      const hash = computeFileSha1(uri);
-      if (hash !== undefined) {
-        hashes[key] = hash;
-      }
-    } catch {
-      // Skip unresolvable paths
     }
   }
-  return hashes;
+
+  return { staleFiles, staleStepIndices };
 }
 
 export function computeStaleFiles(entry: WalkthroughHistoryEntry): string[] {
-  const stale: string[] = [];
-  const checked = new Set<string>();
-
-  for (const step of entry.walkthrough.steps) {
-    let key: string;
-    let currentHash: string | undefined;
-    try {
-      const uri = resolveWorkspacePath(step.filePath);
-      key = toWorkspaceRelativePath(uri);
-      if (checked.has(key)) {
-        continue;
-      }
-      checked.add(key);
-      currentHash = computeFileSha1(uri);
-    } catch {
-      key = step.filePath;
-      if (checked.has(key)) {
-        continue;
-      }
-      checked.add(key);
-      currentHash = undefined;
-    }
-
-    const savedHash = entry.fileHashes[key];
-    if (currentHash === undefined || (savedHash !== undefined && savedHash !== currentHash)) {
-      stale.push(key);
-    }
-  }
-
-  return stale;
+  return computeStaleState(entry).staleFiles;
 }
 
 export class WalkthroughStore implements vscode.Disposable {
@@ -92,6 +103,7 @@ export class WalkthroughStore implements vscode.Disposable {
   private activeId: string | undefined;
   private currentStepIndex = 0;
   private activeStaleFiles: string[] = [];
+  private activeStaleStepIndices = new Set<number>();
   private inlineValuesEnabled: boolean;
   private readonly emitter = new vscode.EventEmitter<WalkthroughStateSnapshot>();
 
@@ -113,6 +125,7 @@ export class WalkthroughStore implements vscode.Disposable {
           this.history.set(item.walkthrough.id, {
             ...item,
             fileHashes: item.fileHashes ?? {},
+            stepHashes: Array.isArray(item.stepHashes) ? item.stepHashes : undefined,
           });
         }
       }
@@ -121,6 +134,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.activeId = undefined;
     this.currentStepIndex = 0;
     this.activeStaleFiles = [];
+    this.activeStaleStepIndices = new Set();
     this.emit();
   }
 
@@ -138,12 +152,8 @@ export class WalkthroughStore implements vscode.Disposable {
     };
   }
 
-  public isStepFileStale(step: WalkthroughStep): boolean {
-    if (this.activeStaleFiles.length === 0) {
-      return false;
-    }
-    const key = normalizeStepFileKey(step.filePath);
-    return this.activeStaleFiles.includes(key);
+  public isStepStale(stepIndex: number): boolean {
+    return this.activeStaleStepIndices.has(stepIndex);
   }
 
   public listHistory(): WalkthroughHistorySummary[] {
@@ -163,12 +173,14 @@ export class WalkthroughStore implements vscode.Disposable {
       Math.max(0, initialStepIndex),
       Math.max(0, wt.steps.length - 1)
     );
+    const { fileHashes, stepHashes } = computeHashesForSteps(wt.steps);
     const entry: WalkthroughHistoryEntry = {
       walkthrough: wt,
       createdAt: wt.createdAt || now,
       lastOpenedAt: now,
       lastStepIndex: clampedIndex,
-      fileHashes: computeHashesForSteps(wt.steps),
+      fileHashes,
+      stepHashes,
     };
 
     this.history.set(wt.id, entry);
@@ -176,7 +188,9 @@ export class WalkthroughStore implements vscode.Disposable {
 
     this.activeId = wt.id;
     this.currentStepIndex = clampedIndex;
-    this.activeStaleFiles = [];
+    const staleState = computeStaleState(entry);
+    this.activeStaleFiles = staleState.staleFiles;
+    this.activeStaleStepIndices = staleState.staleStepIndices;
     this.persist();
     return this.emit(true);
   }
@@ -195,17 +209,18 @@ export class WalkthroughStore implements vscode.Disposable {
       Math.max(0, targetIndex),
       Math.max(0, entry.walkthrough.steps.length - 1)
     );
-    const staleFiles = computeStaleFiles(entry);
+    const staleState = computeStaleState(entry);
 
     entry.lastOpenedAt = Date.now();
     entry.lastStepIndex = clampedIndex;
 
     this.activeId = id;
     this.currentStepIndex = clampedIndex;
-    this.activeStaleFiles = staleFiles;
+    this.activeStaleFiles = staleState.staleFiles;
+    this.activeStaleStepIndices = staleState.staleStepIndices;
     this.persist();
     const snapshot = this.emit(true);
-    return { snapshot, staleFiles };
+    return { snapshot, staleFiles: staleState.staleFiles };
   }
 
   public deleteFromHistory(id: string): boolean {
@@ -217,6 +232,7 @@ export class WalkthroughStore implements vscode.Disposable {
       this.activeId = undefined;
       this.currentStepIndex = 0;
       this.activeStaleFiles = [];
+      this.activeStaleStepIndices = new Set();
     }
     this.persist();
     this.emit();
@@ -229,6 +245,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.activeId = undefined;
     this.currentStepIndex = 0;
     this.activeStaleFiles = [];
+    this.activeStaleStepIndices = new Set();
     this.persist();
     this.emit();
     return count;
@@ -283,6 +300,19 @@ export class WalkthroughStore implements vscode.Disposable {
     if (!entry || stepIndex < 0 || stepIndex >= entry.walkthrough.steps.length) {
       return undefined;
     }
+
+    // Backfill granular per-step hashes from fileHashes for legacy saved entries
+    if (!entry.stepHashes || entry.stepHashes.length !== entry.walkthrough.steps.length) {
+      entry.stepHashes = entry.walkthrough.steps.map((s) => {
+        try {
+          const key = toWorkspaceRelativePath(resolveWorkspacePath(s.filePath));
+          return entry.fileHashes[key];
+        } catch {
+          return entry.fileHashes[s.filePath];
+        }
+      });
+    }
+
     const updatedStep: WalkthroughStep = {
       ...entry.walkthrough.steps[stepIndex],
       ...patch,
@@ -292,22 +322,43 @@ export class WalkthroughStore implements vscode.Disposable {
       entry.walkthrough.scenario = scenario;
     }
 
-    // Recompute hash for the updated step's file
-    try {
-      const uri = resolveWorkspacePath(updatedStep.filePath);
-      const key = toWorkspaceRelativePath(uri);
-      const hash = computeFileSha1(uri);
-      if (hash !== undefined) {
-        entry.fileHashes[key] = hash;
+    // Update only this step's hash so other stale steps in the same file stay flagged
+    const { hash: updatedHash } = resolveStepFileHash(updatedStep.filePath);
+    entry.stepHashes[stepIndex] = updatedHash;
+
+    // Keep fileHashes clean by pruning keys no longer referenced by any step
+    const activeKeys = new Set<string>();
+    for (let i = 0; i < entry.walkthrough.steps.length; i++) {
+      const s = entry.walkthrough.steps[i];
+      let key = s.filePath;
+      try {
+        key = toWorkspaceRelativePath(resolveWorkspacePath(s.filePath));
+      } catch {
+        // Use raw filePath
       }
-    } catch {
-      // Ignore unresolvable path
+      activeKeys.add(key);
+      if (entry.fileHashes[key] === undefined && entry.stepHashes[i] !== undefined) {
+        entry.fileHashes[key] = entry.stepHashes[i]!;
+      }
+    }
+    for (const key of Object.keys(entry.fileHashes)) {
+      if (!activeKeys.has(key)) {
+        delete entry.fileHashes[key];
+      }
     }
 
     entry.lastOpenedAt = Date.now();
-    this.activeStaleFiles = computeStaleFiles(entry);
+    const staleState = computeStaleState(entry);
+    this.activeStaleFiles = staleState.staleFiles;
+    this.activeStaleStepIndices = staleState.staleStepIndices;
     this.persist();
-    return this.emit();
+
+    const locationChanged =
+      stepIndex === this.currentStepIndex &&
+      (patch.filePath !== undefined ||
+        patch.startLine !== undefined ||
+        patch.endLine !== undefined);
+    return this.emit(locationChanged);
   }
 
   public toggleInlineValues(): WalkthroughStateSnapshot {
@@ -325,6 +376,7 @@ export class WalkthroughStore implements vscode.Disposable {
     this.activeId = undefined;
     this.currentStepIndex = 0;
     this.activeStaleFiles = [];
+    this.activeStaleStepIndices = new Set();
     return this.emit();
   }
 
