@@ -16,9 +16,13 @@ import {
   type DocumentFlatSymbol,
 } from '../../core/workspaceUtils.js';
 import {
+  stepBadgeSchema,
+  stepCalloutSchema,
   stepDiffSchema,
   variableTraceSchema,
   walkthroughStepSchema,
+  type StepCallout,
+  type StepCalloutInput,
   type Walkthrough,
   type WalkthroughStep,
   type WalkthroughStepInput,
@@ -90,6 +94,59 @@ async function resolveSymbolForFile(
   return { match: findSymbolRange(symbols, symbolQuery), pathOk: true };
 }
 
+async function resolveCalloutInputs(
+  callouts: StepCalloutInput[] | undefined,
+  filePath: string,
+  stepStartLine: number,
+  stepNumber: number,
+  symbolCache: Map<string, DocumentFlatSymbol[]>,
+  warnings: string[]
+): Promise<StepCallout[] | undefined> {
+  if (!callouts || callouts.length === 0) {
+    return undefined;
+  }
+  const resolved: StepCallout[] = [];
+  for (const input of callouts) {
+    let startLine = input.startLine;
+    let endLine = input.endLine;
+
+    if (input.symbol) {
+      const { match, pathOk } = await resolveSymbolForFile(filePath, input.symbol, symbolCache);
+      if (match) {
+        startLine = match.startLine;
+        endLine = match.endLine;
+      } else if (pathOk) {
+        if (startLine !== undefined) {
+          warnings.push(
+            `Step ${stepNumber}: callout "${input.label}" symbol "${input.symbol}" not found; using fallback lines.`
+          );
+        } else {
+          startLine = stepStartLine;
+          warnings.push(
+            `Step ${stepNumber}: callout "${input.label}" symbol "${input.symbol}" not found; defaulting to step startLine (${stepStartLine}).`
+          );
+        }
+      }
+    }
+
+    if (startLine === undefined) {
+      startLine = stepStartLine;
+      if (!input.symbol) {
+        warnings.push(
+          `Step ${stepNumber}: callout "${input.label}" missing startLine/symbol; defaulting to step startLine (${stepStartLine}).`
+        );
+      }
+    }
+
+    resolved.push({
+      ...input,
+      startLine,
+      ...(endLine !== undefined ? { endLine } : {}),
+    });
+  }
+  return resolved;
+}
+
 async function resolveAndValidateSteps(
   inputs: WalkthroughStepInput[]
 ): Promise<{ steps: WalkthroughStep[]; warnings: string[] }> {
@@ -146,10 +203,21 @@ async function resolveAndValidateSteps(
       }
     }
 
+    const resolvedCallouts = await resolveCalloutInputs(
+      input.callouts,
+      input.filePath,
+      startLine,
+      stepNumber,
+      symbolCache,
+      warnings
+    );
+
+    const { callouts: _rawCallouts, ...stepBase } = input;
     const resolved: WalkthroughStep = {
-      ...input,
+      ...stepBase,
       startLine,
       ...(endLine !== undefined ? { endLine } : {}),
+      ...(resolvedCallouts ? { callouts: resolvedCallouts } : {}),
     };
     steps.push(resolved);
     warnings.push(...validateStepLocation(resolved, stepNumber, inspectCached));
@@ -196,6 +264,32 @@ export class WalkthroughModule implements VsAgentModule {
       vscode.commands.registerCommand('vsAgent.walkthrough.goToStep', (index: number) => {
         if (typeof index === 'number') {
           this.store.goToStep(index);
+        }
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.focusCallout', async (index: number) => {
+        if (typeof index === 'number') {
+          await this.ui?.focusCallout(index);
+        }
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.focusStepCard', async () => {
+        await this.ui?.focusStepCard();
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.dismissCalloutCard', () => {
+        this.ui?.dismissCalloutCard();
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.navigateCall', async (target: string) => {
+        if (typeof target === 'string') {
+          await this.ui?.navigateToCall(target);
+        }
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.inspectVariable', async (index: number) => {
+        if (typeof index === 'number') {
+          await this.ui?.inspectVariable(index);
+        }
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.copyVariable', async (index: number) => {
+        if (typeof index === 'number') {
+          await this.ui?.copyVariable(index);
         }
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.showDiff', async () => {
@@ -385,6 +479,7 @@ export class WalkthroughModule implements VsAgentModule {
           .describe('1-based step to update (default: active step).'),
         scenario: z.string().optional().describe('Updated walkthrough scenario label.'),
         title: z.string().optional(),
+        badge: stepBadgeSchema.optional(),
         filePath: z
           .string()
           .optional()
@@ -396,6 +491,7 @@ export class WalkthroughModule implements VsAgentModule {
         startLine: z.number().int().min(1).optional().describe('Updated 1-based start line.'),
         endLine: z.number().int().min(1).optional().describe('Updated 1-based end line.'),
         explanation: z.string().optional(),
+        callouts: z.array(stepCalloutSchema).optional(),
         calls: z.array(z.string()).optional(),
         variables: z.array(variableTraceSchema).optional(),
         diff: stepDiffSchema.optional(),
@@ -404,11 +500,13 @@ export class WalkthroughModule implements VsAgentModule {
         stepNumber,
         scenario,
         title,
+        badge,
         filePath,
         symbol,
         startLine,
         endLine,
         explanation,
+        callouts,
         calls,
         variables,
         diff,
@@ -425,6 +523,7 @@ export class WalkthroughModule implements VsAgentModule {
 
         const patch: Partial<WalkthroughStep> = {};
         if (title !== undefined) patch.title = title;
+        if (badge !== undefined) patch.badge = badge;
         if (filePath !== undefined) patch.filePath = filePath;
         if (startLine !== undefined) patch.startLine = startLine;
         if (endLine !== undefined) patch.endLine = endLine;
@@ -434,13 +533,15 @@ export class WalkthroughModule implements VsAgentModule {
         if (diff !== undefined) patch.diff = diff;
 
         const warnings: string[] = [];
+        const symbolCache = new Map<string, DocumentFlatSymbol[]>();
+        const targetFilePath = filePath ?? existing.filePath;
+
         if (symbol !== undefined) {
           patch.symbol = symbol;
-          const targetFilePath = filePath ?? existing.filePath;
           const { match, pathOk } = await resolveSymbolForFile(
             targetFilePath,
             symbol,
-            new Map()
+            symbolCache
           );
           if (match) {
             patch.startLine = match.startLine;
@@ -450,6 +551,19 @@ export class WalkthroughModule implements VsAgentModule {
               `Step ${idx + 1}: symbol "${symbol}" not found; keeping existing or provided lines.`
             );
           }
+        }
+
+        if (callouts !== undefined) {
+          const baseStart = patch.startLine ?? existing.startLine;
+          patch.callouts =
+            (await resolveCalloutInputs(
+              callouts,
+              targetFilePath,
+              baseStart,
+              idx + 1,
+              symbolCache,
+              warnings
+            )) ?? [];
         }
 
         const snap = this.store.updateStep(idx, patch, scenario);

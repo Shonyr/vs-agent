@@ -91,4 +91,34 @@ export class DiffService {
       };
     }
   }
+
+  public async openVirtualDocument(
+    key: string,
+    content: string,
+    viewColumn: vscode.ViewColumn = vscode.ViewColumn.Beside
+  ): Promise<void> {
+    const uri = this.virtualContent.setContent(key, content);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(doc, {
+      viewColumn,
+      preview: true,
+      preserveFocus: false,
+    });
+  }
+
+  public async openVirtualDiff(
+    leftKey: string,
+    leftContent: string,
+    rightKey: string,
+    rightContent: string,
+    title: string,
+    viewColumn: vscode.ViewColumn = vscode.ViewColumn.Beside
+  ): Promise<void> {
+    const leftUri = this.virtualContent.setContent(leftKey, leftContent);
+    const rightUri = this.virtualContent.setContent(rightKey, rightContent);
+    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, {
+      viewColumn,
+      preview: true,
+    });
+  }
 }

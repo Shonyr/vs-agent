@@ -21,6 +21,8 @@ export interface CompactStepSummary {
   symbol?: string;
   startLine: number;
   endLine: number;
+  badge?: string;
+  calloutCount?: number;
   hasDiff?: boolean;
   variableCount?: number;
 }
@@ -188,6 +190,24 @@ export function validateStepLocation(
     }
   }
 
+  for (let i = 0; i < (step.callouts ?? []).length; i++) {
+    const c = step.callouts![i];
+    if (c.endLine !== undefined && c.endLine < c.startLine) {
+      warnings.push(
+        `Step ${stepNumber}: callout "${c.label}" endLine (${c.endLine}) is less than startLine (${c.startLine}).`
+      );
+    }
+    if (c.startLine > lineCount) {
+      warnings.push(
+        `Step ${stepNumber}: callout "${c.label}" startLine (${c.startLine}) exceeds line count (${lineCount}) in ${label}.`
+      );
+    } else if (c.endLine !== undefined && c.endLine > lineCount) {
+      warnings.push(
+        `Step ${stepNumber}: callout "${c.label}" endLine (${c.endLine}) exceeds line count (${lineCount}) in ${label}.`
+      );
+    }
+  }
+
   return warnings;
 }
 
@@ -199,6 +219,12 @@ export function summarizeStep(step: WalkthroughStep): CompactStepSummary {
     startLine: step.startLine,
     endLine: step.endLine ?? step.startLine,
   };
+  if (step.badge) {
+    summary.badge = step.badge;
+  }
+  if (step.callouts && step.callouts.length > 0) {
+    summary.calloutCount = step.callouts.length;
+  }
   if (step.diff !== undefined) {
     summary.hasDiff = true;
   }

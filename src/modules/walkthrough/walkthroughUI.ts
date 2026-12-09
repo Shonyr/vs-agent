@@ -3,8 +3,19 @@ import * as path from 'path';
 import { DiffService } from '../../core/diffService.js';
 import { HighlightManager } from '../../core/highlightManager.js';
 import { sanitizeCommentThreadLabel } from '../../core/textUtils.js';
-import { resolveWorkspacePath, toLineRange } from '../../core/workspaceUtils.js';
+import {
+  getDocumentFlatSymbols,
+  resolveWorkspacePath,
+  toLineRange,
+} from '../../core/workspaceUtils.js';
 import type { VariableTrace, WalkthroughStep } from './types.js';
+import {
+  buildCalloutCardMarkdown,
+  buildStepCardMarkdown,
+  detectVirtualExtension,
+  TRUSTED_WALKTHROUGH_COMMANDS,
+} from './walkthroughCard.js';
+import { findSymbolRange } from './walkthroughHelpers.js';
 import {
   WalkthroughStore,
   type WalkthroughHistorySummary,
@@ -12,6 +23,7 @@ import {
 } from './walkthroughStore.js';
 
 const WALKTHROUGH_HIGHLIGHT_ID = 'walkthrough:active-step';
+const CALLOUT_HIGHLIGHT_PREFIX = 'walkthrough:callout:';
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -138,7 +150,7 @@ class StepTreeItem extends vscode.TreeItem {
 }
 
 class VariableTreeItem extends vscode.TreeItem {
-  constructor(variable: VariableTrace) {
+  constructor(variable: VariableTrace, index: number) {
     const valuePreview = variable.previousValue
       ? `${variable.previousValue} → ${variable.value}`
       : variable.value;
@@ -157,6 +169,11 @@ class VariableTreeItem extends vscode.TreeItem {
       md.appendMarkdown(`\n${variable.note}`);
     }
     this.tooltip = md;
+    this.command = {
+      command: 'vsAgent.walkthrough.inspectVariable',
+      title: 'Inspect Variable',
+      arguments: [index],
+    };
   }
 }
 
@@ -215,8 +232,9 @@ export class WalkthroughVariablesProvider implements vscode.TreeDataProvider<vsc
       header.iconPath = new vscode.ThemeIcon('beaker');
       items.push(header);
     }
-    for (const v of snap.currentStep.variables ?? []) {
-      items.push(new VariableTreeItem(v));
+    const vars = snap.currentStep.variables ?? [];
+    for (let i = 0; i < vars.length; i++) {
+      items.push(new VariableTreeItem(vars[i], i));
     }
     return items;
   }
@@ -224,11 +242,14 @@ export class WalkthroughVariablesProvider implements vscode.TreeDataProvider<vsc
 
 export class WalkthroughUI implements vscode.Disposable {
   private readonly commentController: vscode.CommentController;
+  private readonly calloutCommentController: vscode.CommentController;
   private activeThread: vscode.CommentThread | undefined;
+  private activeCalloutThread: vscode.CommentThread | undefined;
   private readonly inlineVarDecoration: vscode.TextEditorDecorationType;
   private readonly statusBarItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private activeStepUri: vscode.Uri | undefined;
+  private activeStepRange: vscode.Range | undefined;
   private renderSeq = 0;
 
   constructor(
@@ -239,6 +260,10 @@ export class WalkthroughUI implements vscode.Disposable {
     this.commentController = vscode.comments.createCommentController(
       'vs-agent-walkthrough',
       'VS Agent Walkthrough'
+    );
+    this.calloutCommentController = vscode.comments.createCommentController(
+      'vs-agent-walkthrough-callout',
+      'VS Agent Callout'
     );
 
     this.inlineVarDecoration = vscode.window.createTextEditorDecorationType({
@@ -259,6 +284,7 @@ export class WalkthroughUI implements vscode.Disposable {
 
     this.disposables.push(
       this.commentController,
+      this.calloutCommentController,
       this.inlineVarDecoration,
       this.statusBarItem,
       hoverProvider,
@@ -292,6 +318,7 @@ export class WalkthroughUI implements vscode.Disposable {
 
       this.activeStepUri = uri;
       const range = toLineRange(doc, step.startLine, step.endLine);
+      this.activeStepRange = range;
 
       if (snap.shouldReveal) {
         const editor = await vscode.window.showTextDocument(doc, {
@@ -304,6 +331,9 @@ export class WalkthroughUI implements vscode.Disposable {
         editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
       }
 
+      this.dismissCalloutCard();
+      this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
+
       this.highlights.setHighlight({
         id: WALKTHROUGH_HIGHLIGHT_ID,
         uri,
@@ -312,6 +342,23 @@ export class WalkthroughUI implements vscode.Disposable {
         source: 'walkthrough',
         label: `[${stepNumber}/${total}] ${step.title}`,
       });
+
+      const callouts = step.callouts ?? [];
+      for (let i = 0; i < callouts.length; i++) {
+        const callout = callouts[i];
+        const calloutRange = toLineRange(doc, callout.startLine, callout.endLine);
+        this.highlights.setHighlight({
+          id: `${CALLOUT_HIGHLIGHT_PREFIX}${i}`,
+          uri,
+          range: calloutRange,
+          style: callout.style ?? 'warning',
+          source: 'walkthrough',
+          label: callout.label,
+          hoverMessage: callout.note
+            ? `**${callout.label}**\n\n${callout.note}`
+            : callout.label,
+        });
+      }
 
       this.renderCommentThread(uri, range, snap);
       this.applyInlineVariableDecorations(snap);
@@ -367,6 +414,234 @@ export class WalkthroughUI implements vscode.Disposable {
     }
   }
 
+  public async focusCallout(index: number): Promise<void> {
+    const snap = this.store.getSnapshot();
+    if (!snap.walkthrough || !snap.currentStep || !this.activeStepUri) {
+      return;
+    }
+    const callout = snap.currentStep.callouts?.[index];
+    if (!callout) {
+      return;
+    }
+
+    try {
+      const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
+      const editor = await vscode.window.showTextDocument(doc, {
+        preview: false,
+        preserveFocus: false,
+      });
+      const calloutRange = toLineRange(doc, callout.startLine, callout.endLine);
+      editor.revealRange(calloutRange, vscode.TextEditorRevealType.InCenter);
+
+      this.dismissCalloutCard();
+
+      const md = new vscode.MarkdownString(
+        buildCalloutCardMarkdown(callout, snap.currentStep.title)
+      );
+      md.supportHtml = true;
+      md.supportThemeIcons = true;
+      md.isTrusted = { enabledCommands: [...TRUSTED_WALKTHROUGH_COMMANDS] };
+
+      const comment: vscode.Comment = {
+        author: { name: `VS Agent · Key Spot` },
+        body: md,
+        mode: vscode.CommentMode.Preview,
+      };
+
+      const anchorLine = calloutRange.end.line;
+      const anchorRange = new vscode.Range(anchorLine, 0, anchorLine, 0);
+      const thread = this.calloutCommentController.createCommentThread(
+        this.activeStepUri,
+        anchorRange,
+        [comment]
+      );
+      const lineTag =
+        callout.endLine && callout.endLine > callout.startLine
+          ? `L${callout.startLine}–${callout.endLine}`
+          : `L${callout.startLine}`;
+      thread.label = sanitizeCommentThreadLabel(`${callout.label} · ${lineTag}`);
+      thread.canReply = false;
+      thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      this.activeCalloutThread = thread;
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `VS Agent: Could not focus callout "${callout.label}": ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  public async focusStepCard(): Promise<void> {
+    this.dismissCalloutCard();
+    if (!this.activeStepUri || !this.activeStepRange) {
+      return;
+    }
+    try {
+      const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
+      const editor = await vscode.window.showTextDocument(doc, {
+        preview: false,
+        preserveFocus: false,
+      });
+      const anchorLine = this.activeStepRange.end.line;
+      editor.revealRange(
+        new vscode.Range(anchorLine, 0, anchorLine, 0),
+        vscode.TextEditorRevealType.InCenter
+      );
+      if (this.activeThread) {
+        this.activeThread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+      }
+    } catch {
+      // Ignore if document is no longer available
+    }
+  }
+
+  public dismissCalloutCard(): void {
+    if (this.activeCalloutThread) {
+      this.activeCalloutThread.dispose();
+      this.activeCalloutThread = undefined;
+    }
+  }
+
+  public async inspectVariable(index: number): Promise<void> {
+    const snap = this.store.getSnapshot();
+    const variable = snap.currentStep?.variables?.[index];
+    if (!snap.walkthrough || !variable) {
+      return;
+    }
+
+    const safeName = variable.name.replace(/[^A-Za-z0-9_.-]/g, '_') || `var-${index + 1}`;
+    const ext = detectVirtualExtension(variable.value);
+    const prefix = `walkthrough-var/${snap.walkthrough.id}/step-${snap.currentStepIndex + 1}`;
+
+    if (variable.previousValue !== undefined) {
+      await this.diffService.openVirtualDiff(
+        `${prefix}/${safeName}.before${ext}`,
+        variable.previousValue,
+        `${prefix}/${safeName}.after${ext}`,
+        variable.value,
+        `${variable.name} (before ↔ after)`
+      );
+    } else {
+      await this.diffService.openVirtualDocument(`${prefix}/${safeName}${ext}`, variable.value);
+    }
+  }
+
+  public async copyVariable(index: number): Promise<void> {
+    const snap = this.store.getSnapshot();
+    const variable = snap.currentStep?.variables?.[index];
+    if (!variable) {
+      return;
+    }
+    await vscode.env.clipboard.writeText(variable.value);
+    vscode.window.setStatusBarMessage(`$(check) VS Agent: Copied "${variable.name}" to clipboard`, 2500);
+  }
+
+  public async navigateToCall(target: string): Promise<void> {
+    const query = target.trim().replace(/\(\s*\)$/, '');
+    if (!query) {
+      return;
+    }
+    const lower = query.toLowerCase();
+
+    // 1. Jump directly if target matches another step in the active walkthrough
+    const snap = this.store.getSnapshot();
+    if (snap.walkthrough) {
+      const stepIdx = snap.walkthrough.steps.findIndex((s, idx) => {
+        if (idx === snap.currentStepIndex) {
+          return false;
+        }
+        if (s.id && s.id.toLowerCase() === lower) {
+          return true;
+        }
+        if (s.symbol) {
+          const symLower = s.symbol.toLowerCase();
+          if (symLower === lower || symLower.endsWith(`.${lower}`)) {
+            return true;
+          }
+        }
+        return s.title.toLowerCase() === lower;
+      });
+      if (stepIdx >= 0) {
+        this.store.goToStep(stepIdx);
+        return;
+      }
+    }
+
+    // 2. Check symbols in the active step's file first
+    if (this.activeStepUri) {
+      const localSymbols = await getDocumentFlatSymbols(this.activeStepUri);
+      const localMatch = findSymbolRange(localSymbols, query);
+      if (localMatch) {
+        const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
+        const editor = await vscode.window.showTextDocument(doc, {
+          preview: false,
+          preserveFocus: false,
+        });
+        const range = toLineRange(doc, localMatch.startLine, localMatch.endLine);
+        editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+        return;
+      }
+    }
+
+    // 3. Fall back to VS Code's warm WorkspaceSymbolProvider
+    try {
+      const baseName = query.includes('.') ? query.slice(query.lastIndexOf('.') + 1) : query;
+      const results = await vscode.commands.executeCommand<vscode.SymbolInformation[] | undefined>(
+        'vscode.executeWorkspaceSymbolProvider',
+        baseName
+      );
+      if (Array.isArray(results) && results.length > 0) {
+        const match =
+          results.find((sym) => {
+            const qualified = sym.containerName
+              ? `${sym.containerName}.${sym.name}`
+              : sym.name;
+            const qLower = qualified.replace(/\(.*$/, '').toLowerCase();
+            return qLower === lower || qLower.endsWith(`.${lower}`);
+          }) ??
+          results.find((sym) => sym.name.replace(/\(.*$/, '').toLowerCase() === baseName.toLowerCase()) ??
+          results[0];
+
+        const doc = await vscode.workspace.openTextDocument(match.location.uri);
+        const editor = await vscode.window.showTextDocument(doc, {
+          preview: false,
+          preserveFocus: false,
+        });
+        editor.revealRange(match.location.range, vscode.TextEditorRevealType.InCenter);
+        return;
+      }
+    } catch {
+      // Ignore workspace symbol provider errors
+    }
+
+    vscode.window.setStatusBarMessage(`VS Agent: Could not locate "${target}"`, 3000);
+  }
+
+  private buildStepComment(snap: WalkthroughStateSnapshot): vscode.Comment {
+    const wt = snap.walkthrough!;
+    const step = snap.currentStep!;
+    const stepNumber = snap.currentStepIndex + 1;
+    const total = wt.steps.length;
+
+    const markdown = buildStepCardMarkdown({
+      step,
+      scenario: wt.scenario,
+      isStale: this.store.isStepStale(snap.currentStepIndex),
+    });
+
+    const md = new vscode.MarkdownString(markdown);
+    md.supportHtml = true;
+    md.supportThemeIcons = true;
+    md.isTrusted = { enabledCommands: [...TRUSTED_WALKTHROUGH_COMMANDS] };
+
+    return {
+      author: { name: `VS Agent · Step ${stepNumber}/${total}` },
+      body: md,
+      mode: vscode.CommentMode.Preview,
+    };
+  }
+
   private renderCommentThread(
     uri: vscode.Uri,
     range: vscode.Range,
@@ -378,46 +653,9 @@ export class WalkthroughUI implements vscode.Disposable {
     }
 
     const wt = snap.walkthrough!;
-    const step = snap.currentStep!;
     const stepNumber = snap.currentStepIndex + 1;
     const total = wt.steps.length;
-
-    const md = new vscode.MarkdownString();
-    md.supportThemeIcons = true;
-
-    md.appendMarkdown(`### ${step.title}\n\n`);
-    if (this.store.isStepStale(snap.currentStepIndex)) {
-      md.appendMarkdown(
-        `> $(warning) *File modified since this walkthrough was created — line numbers may have shifted.*\n\n`
-      );
-    }
-    md.appendMarkdown(`${step.explanation}\n`);
-
-    if (step.calls && step.calls.length > 0) {
-      md.appendMarkdown(`\n**Flow / Calls:** ${step.calls.map((c) => `\`${c}\``).join(' → ')}\n`);
-    }
-
-    if (step.variables && step.variables.length > 0) {
-      const scenarioTag = wt.scenario ? ` (${wt.scenario})` : '';
-      md.appendMarkdown(`\n**Live Example Data${scenarioTag}:**\n`);
-      for (const v of step.variables) {
-        const val = v.previousValue
-          ? `\`${v.previousValue}\` → \`${v.value}\``
-          : `\`${v.value}\``;
-        const notePart = v.note ? ` — ${v.note}` : '';
-        md.appendMarkdown(`- \`${v.name}\`: ${val}${notePart}\n`);
-      }
-    }
-
-    if (step.diff?.summary) {
-      md.appendMarkdown(`\n**Change summary:** ${step.diff.summary}\n`);
-    }
-
-    const comment: vscode.Comment = {
-      author: { name: `VS Agent · Step ${stepNumber}/${total}` },
-      body: md,
-      mode: vscode.CommentMode.Preview,
-    };
+    const comment = this.buildStepComment(snap);
 
     const anchorLine = range.end.line;
     const anchorRange = new vscode.Range(anchorLine, 0, anchorLine, 0);
@@ -546,8 +784,11 @@ export class WalkthroughUI implements vscode.Disposable {
       this.activeThread.dispose();
       this.activeThread = undefined;
     }
+    this.dismissCalloutCard();
     this.activeStepUri = undefined;
+    this.activeStepRange = undefined;
     this.highlights.removeHighlight(WALKTHROUGH_HIGHLIGHT_ID);
+    this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(this.inlineVarDecoration, []);
     }
