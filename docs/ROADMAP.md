@@ -12,9 +12,13 @@ Planned modular extensions to expand `vs-agent` into a complete human ↔ agent 
   - Return compact summaries from `walkthrough_navigate` and `walkthrough_update_step` instead of echoing the full step payload, cap `openTabs` in `editor_get_active_context`, and tighten verbose tool descriptions.
   - Show a subtle status bar indicator when standalone `editor_highlight_range` highlights are active (click to clear).
 - **Rich inline cards (`supportHtml = true`):** theme-safe typed badges/callouts (`info`, `warning`, `tip`, `breaking`, `new`), collapsible `<details>` blocks for large example payloads, clickable `Flow / Calls` links that jump directly to symbols or steps, and optional step-scoped `callouts[]` (sub-highlights inside long steps with clickable links from the step card that jump to the highlighted lines and expand their deeper note on demand, auto-cleaned on step change).
-- **Dual-pane comparative walkthroughs (side-by-side flows):** optional `panes: { leftLabel, rightLabel }` + per-step `secondary` target opening `ViewColumn.One` and `ViewColumn.Two` in sync (`Alt+Shift+Right` / `Alt+Shift+Left` advance both panes together). Designed for **Legacy ↔ Migration** (e.g. VB6 ↔ Java), **Frontend ↔ Backend**, or **v1 ↔ v2** refactors:
-  - Distinct highlight colors per side (e.g. amber/purple left, blue/green right) and a single unified narrative card to avoid visual clutter.
-  - Supports asymmetric steps (when logic was removed or newly introduced on one side) and cross-project/multi-root paths with per-file SHA-1 stale detection on both sides.
+- **Narrated stages & single-flow Dual-Pane comparative walkthroughs (`0 new MCP tools`):**
+  - **Stages:** optional top-level `stages?: [{ id, title, summary }]` + `stageId?: string` per step (avoids repeating stage summaries across steps), rendering a subtle stage header on the first step of each stage and collapsible stage groups in the **Walkthrough Steps** view.
+  - **Single-flow Dual-Pane (`N:M`):** optional `panes: { leftLabel, rightLabel }` + per-step `pane: 'left' | 'right'` driving `ViewColumn.One` and `ViewColumn.Two` as one sequential flow (`Alt+Shift+Right` / `Alt+Shift+Left`). Supports arbitrary `1:1`, `N:1`, and `N:M` asymmetries (e.g. scattered legacy VB6 steps vs. a consolidated Java/SQL step, Frontend ↔ Backend, or v1 ↔ v2) without rigid step pairing:
+    - Updating one pane keeps the opposite pane visible on its companion step (resolved deterministically from the nearest prior step on the opposite pane when jumping randomly).
+    - Distinct highlight colors per side (e.g. amber/purple left, blue/green right), passive reference highlight on the opposite pane, and a single active narrative card to avoid visual clutter.
+    - Works across multi-root folders or files in the same folder, with per-step SHA-1 stale detection on both sides and a lightweight regex symbol fallback for legacy languages without an LSP (`Sub`/`Function` in VB6, `CREATE PROCEDURE`/`FUNCTION` in SQL).
+  - **Narrative guidance & trust cues:** concise narrative instructions in `VS_AGENT_INSTRUCTIONS` + `explanation` schema (purpose → why → input/output → hand-off, flagging non-obvious inferences and unfamiliar APIs/idioms, and explaining behavioral/structural differences when comparing two sides), optional `concept` badge, and clear illustrative labeling on simulated example variables until `debug` provides runtime values.
 - **Pinned, shareable & updatable walkthroughs (0 new MCP tools):**
   - **Pin (`pinned: true`):** pinned local walkthroughs stay at the top of the **Walkthroughs** view and are protected from the 20-entry limit and *Clear History*.
   - **Save to Repo & auto-discovery:** saves a portable `schemaVersion: 1` JSON (relative paths, no `beforeContent`) into a user-configurable folder (`vsAgent.walkthroughsDir`, default `.vs-agent/walkthroughs`, created only on demand; prompts for target folder in multi-root). Repo walkthroughs load automatically in the **Walkthroughs** view while keeping personal `lastStepIndex` in `workspaceState` so browsing never dirties Git.
@@ -52,6 +56,7 @@ Avoid dictating file paths and line numbers in chat:
 - **Human → Agent inline comments (`review_comments({ action: 'list' | 'resolve', ... })`):** leave PR-style comments on lines in VS Code with a **"Send N Pending Comments"** batch action (like GitHub *Submit Review*); the agent reads and resolves them through a single consolidated tool.
 - **Proposed edits with confirmation (`editor_propose_edit`):** optional flow where the agent proposes a targeted edit without writing to disk yet, showing inline `CodeLens` (`✓ Accept | ✕ Reject | ⇄ Preview Diff`) or a virtual `current ↔ proposed` diff; accepting applies a native `WorkspaceEdit` (full `Ctrl+Z` undo support).
 - **Inline hunk actions:** `TextEditorDecorationType` + `CodeLens` (`✓ Accept | ✕ Reject | ? Explain`) directly above modified blocks.
+- **Audit mode (step/stage verification, 0 new MCP tools):** mark walkthrough steps or stages as *pending*, *verified*, *flagged (with note)*, or *rejected* after inspecting the code, summarizing audit progress and feeding flagged/rejected notes back via `walkthrough_get_state` / `review_comments`. Complements on-the-spot `editor_propose_edit` / per-hunk Accept/Reject for large multi-file reviews.
 - **Topic-grouped changes:** group Git diffs by logical flow rather than alphabetical file order.
 
 ### `changes` (Session Changes Panel)
@@ -79,6 +84,8 @@ Complement simulated walkthrough example traces with real runtime state via `deb
 
 Ideas worth keeping on the radar once the core phases are solid:
 - **Multi-scenario & branching walkthroughs:** support switching between example scenarios or execution branches within a single walkthrough (e.g. shared entry point that forks by file type or flag) without duplicating common steps.
+- **Opt-in "Check my understanding" & Presentation mode:** optional learning checks at the end of a stage (strictly opt-in so it never interrupts normal auditing) and a zen/presentation layout for live code walkthroughs with teammates.
+- **CodeTour (`.tour`) import/export:** interoperability with existing `.tour` files without compromising `vs-agent`'s richer schema (`symbol`, `variables`, `callouts`, `stages`, dual-pane).
 - **`flow` export & large-graph navigation:** export diagrams to Mermaid/SVG for PRs or docs, plus smooth zoom/pan for large monolith graphs.
 - **`artifacts` feedback loop:** interactive checkboxes/section comments with a *"Send Feedback / Approve to Agent"* action (only if harness-native plan modes are not enough).
 
