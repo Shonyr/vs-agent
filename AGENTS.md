@@ -3,12 +3,22 @@
 ## What & Why
 `vs-agent` is a modular, model-agnostic and harness-agnostic **VS Code extension + local MCP bridge** that lets any AI coding agent visually control **official Microsoft VS Code** to help developers understand, audit, and review code.
 
+- **Product identity:** a general **agent ↔ editor integration interface** — a toolbox for agents to show, interact with, and act on the editor. Code understanding and auditing is the main focus and differentiator, not the only scope. Editor features other tools also offer (e.g. propose-edit with Accept/Reject) are welcome when useful, so the extension stays complete without extra installs; overlap with other tools affects priority, never inclusion (harness concerns below stay out of scope).
+
 - **Core workflow ("inverse of Cursor"):** agent-first development — delegate large tasks to a capable agent, then audit and understand changes afterwards in logical execution/implementation order (walkthroughs, live example variable traces, focused diffs, dual-pane comparisons) rather than line-by-line pair editing.
 - **Primary real-world driver:** auditing complex monolith migrations (e.g. VB6 → Java in multi-root VS Code workspaces), Frontend ↔ Backend flows, and large refactors.
 
 ## Settled Scope Boundaries (Do Not Re-Introduce)
 - **Standard VS Code extension only** — never a VS Code fork (keep official Microsoft Marketplace).
 - **Visual IDE bridge only** — do not duplicate harness concerns (rules, memory, subagents, browser automation, shell sandbox).
+  - **Direction of control:** the agent drives the editor, never the other way around. The editor may *offer* context to the agent (pins, review comments, prompts pre-filled in the terminal but not sent), which the agent pulls or the user sends. The extension never manages agent internals: context window, memory files, rules, skills or sessions (the agent manages those itself).
+  - **Harness integrations extend, never replace.** Their only purpose is to make vs-agent's features known to and usable by the agent (correct setup, discoverability). Keep them few and minimal. A proposal must pass all of these:
+    1. **Fits the direction of control:** it makes editor capabilities available to the agent. It never makes the editor steer how the agent behaves, writes or decides (no output styles, no blocking or gating agent actions).
+    2. **Fills a real gap:** it gives the harness something it cannot know or do alone. Never take over what the harness already handles (memory, rules, skills, context, model, effort, sessions).
+    3. **Uses an existing extension point,** preferring harness-agnostic MCP (server registration, `instructions`, prompts) over harness-specific ones (hooks). Use a harness-specific point only when MCP cannot do the job.
+    4. **Has a concrete justification** tied to a vs-agent feature. "The extension point exists" is not a reason.
+    5. **Is safe to have:** opt-in, additive and cleanly reversible (never overwrite user settings, especially single-slot ones like status line or output style), no per-turn context cost, and fail-safe (skipped silently if unsupported or broken).
+    - Passes: registering the bridge (`Configure Agents`); MCP `instructions` and prompts. Under evaluation (nice-to-have): an optional hook that offers a walkthrough after large tasks. Fails: output styles, status lines, per-prompt context injection, hooks that block edits.
 - **No `Tab` autocomplete / Supercomplete** — out of scope for conversational MCP agents (high latency, invisible quota burn).
 - **No embeddings indexing** — handled by the harness and VS Code's warm LSP (`code_symbols`).
 
@@ -41,4 +51,4 @@
 ## Repo Conventions
 - **Language:** English for code, extension UI, public docs, and commit messages.
 - **Commits:** short, direct messages (e.g. `"Add dual-pane walkthroughs and rich cards"`).
-- **Docs:** read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for current internals and [docs/ROADMAP.md](docs/ROADMAP.md) for planned phases. Keep local working notes (`docs/handoff*.md`, `docs/review-notes-*.md`) gitignored.
+- **Docs:** read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for current internals, [docs/ROADMAP.md](docs/ROADMAP.md) for planned phases, and [docs/MARKET-ANALYSIS.md](docs/MARKET-ANALYSIS.md) for competitor positioning and the narrated-walkthrough product vision. Keep local working notes (`docs/handoff*.md`, `docs/review-notes-*.md`) gitignored.
