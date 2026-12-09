@@ -1,19 +1,35 @@
 import * as vscode from 'vscode';
 import { z } from 'zod';
+import { DiffService } from '../../core/diffService.js';
+import { HighlightManager } from '../../core/highlightManager.js';
 import {
   errorResult,
   okResult,
   type ToolRegistrar,
   type VsAgentModule,
 } from '../../core/module.js';
-import { VirtualContentProvider } from '../../core/virtualContent.js';
-import { HighlightManager } from '../editor/highlightManager.js';
+import {
+  getDocumentFlatSymbols,
+  getFileLines,
+  resolveWorkspacePath,
+  toWorkspaceRelativePath,
+  type DocumentFlatSymbol,
+} from '../../core/workspaceUtils.js';
 import {
   stepDiffSchema,
   variableTraceSchema,
   walkthroughStepSchema,
   type Walkthrough,
+  type WalkthroughStep,
+  type WalkthroughStepInput,
 } from './types.js';
+import {
+  findSymbolRange,
+  sanitizeStepForState,
+  summarizeStep,
+  validateStepLocation,
+  type StepLocationInfo,
+} from './walkthroughHelpers.js';
 import { WalkthroughStore } from './walkthroughStore.js';
 import {
   HistoryTreeItem,
@@ -36,6 +52,112 @@ function extractWalkthroughId(arg: unknown): string | undefined {
   return undefined;
 }
 
+function inspectWorkspaceFile(filePath: string): StepLocationInfo {
+  try {
+    const uri = resolveWorkspacePath(filePath);
+    const relPath = toWorkspaceRelativePath(uri);
+    const lines = getFileLines(uri);
+    if (lines === undefined) {
+      return { ok: false, relPath, error: `file not found (${relPath})` };
+    }
+    return { ok: true, relPath, lineCount: lines.length, lines };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function resolveSymbolForFile(
+  filePath: string,
+  symbolQuery: string,
+  symbolCache: Map<string, DocumentFlatSymbol[]>
+): Promise<{ match?: DocumentFlatSymbol; pathOk: boolean }> {
+  let uri: vscode.Uri;
+  try {
+    uri = resolveWorkspacePath(filePath);
+  } catch {
+    return { pathOk: false };
+  }
+
+  const key = uri.toString();
+  let symbols = symbolCache.get(key);
+  if (!symbols) {
+    symbols = await getDocumentFlatSymbols(uri);
+    symbolCache.set(key, symbols);
+  }
+  return { match: findSymbolRange(symbols, symbolQuery), pathOk: true };
+}
+
+async function resolveAndValidateSteps(
+  inputs: WalkthroughStepInput[]
+): Promise<{ steps: WalkthroughStep[]; warnings: string[] }> {
+  const fileCache = new Map<string, StepLocationInfo>();
+  const symbolCache = new Map<string, DocumentFlatSymbol[]>();
+
+  const inspectCached = (filePath: string): StepLocationInfo => {
+    let info = fileCache.get(filePath);
+    if (!info) {
+      info = inspectWorkspaceFile(filePath);
+      fileCache.set(filePath, info);
+    }
+    return info;
+  };
+
+  const steps: WalkthroughStep[] = [];
+  const warnings: string[] = [];
+
+  for (let i = 0; i < inputs.length; i++) {
+    const input = inputs[i];
+    const stepNumber = i + 1;
+    let startLine = input.startLine;
+    let endLine = input.endLine;
+
+    if (input.symbol) {
+      const { match, pathOk } = await resolveSymbolForFile(
+        input.filePath,
+        input.symbol,
+        symbolCache
+      );
+      if (match) {
+        startLine = match.startLine;
+        endLine = match.endLine;
+      } else if (pathOk) {
+        if (startLine !== undefined) {
+          warnings.push(
+            `Step ${stepNumber}: symbol "${input.symbol}" not found; using fallback lines.`
+          );
+        } else {
+          startLine = 1;
+          warnings.push(
+            `Step ${stepNumber}: symbol "${input.symbol}" not found and no startLine provided; defaulting to line 1.`
+          );
+        }
+      }
+    }
+
+    if (startLine === undefined) {
+      startLine = 1;
+      if (!input.symbol) {
+        warnings.push(
+          `Step ${stepNumber}: neither startLine nor symbol provided; defaulting to line 1.`
+        );
+      }
+    }
+
+    const resolved: WalkthroughStep = {
+      ...input,
+      startLine,
+      ...(endLine !== undefined ? { endLine } : {}),
+    };
+    steps.push(resolved);
+    warnings.push(...validateStepLocation(resolved, stepNumber, inspectCached));
+  }
+
+  return { steps, warnings };
+}
+
 export class WalkthroughModule implements VsAgentModule {
   public readonly id = 'walkthrough';
   public readonly name = 'Guided Walkthroughs & Live Example Traces';
@@ -45,31 +167,16 @@ export class WalkthroughModule implements VsAgentModule {
 
   constructor(
     private readonly highlights: HighlightManager,
-    private readonly virtualContent: VirtualContentProvider
+    private readonly diffService: DiffService
   ) {}
 
   public register(context: vscode.ExtensionContext, registry: ToolRegistrar): void {
     this.store.loadFromStorage(context.workspaceState);
 
-    this.ui = new WalkthroughUI(this.store, this.highlights, this.virtualContent);
+    this.ui = new WalkthroughUI(this.store, this.highlights, this.diffService);
     const historyProvider = new WalkthroughHistoryProvider(this.store);
     const stepsProvider = new WalkthroughStepsProvider(this.store);
     const varsProvider = new WalkthroughVariablesProvider(this.store);
-
-    const openWithStaleWarning = (id: string, stepIndex?: number) => {
-      const opened = this.store.openFromHistory(id, stepIndex);
-      if (!opened) {
-        return undefined;
-      }
-      if (opened.staleFiles.length > 0) {
-        const n = opened.staleFiles.length;
-        const word = n === 1 ? 'file' : 'files';
-        void vscode.window.showWarningMessage(
-          `Code changed since this walkthrough was created (${n} ${word}). Line numbers may no longer match.`
-        );
-      }
-      return opened;
-    };
 
     context.subscriptions.push(
       this.store,
@@ -105,7 +212,7 @@ export class WalkthroughModule implements VsAgentModule {
         if (!id) {
           return;
         }
-        openWithStaleWarning(id);
+        this.store.openFromHistory(id);
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.deleteFromHistory', (arg: unknown) => {
         const id = extractWalkthroughId(arg);
@@ -133,27 +240,28 @@ export class WalkthroughModule implements VsAgentModule {
     registry.registerTool({
       name: 'walkthrough_create',
       description:
-        'Create and open an interactive step-by-step code walkthrough in VS Code following the execution or implementation flow. Supports inline annotation cards, focused diffs, and live example variable traces (shown on hover, inline, and sidebar). Reusing an existing id replaces that saved walkthrough.',
+        'Create and open a step-by-step code walkthrough with inline cards, optional diffs, and live example variables. Reusing an id replaces it.',
       inputSchema: {
         id: z.string().optional().describe('Optional stable walkthrough id.'),
-        title: z.string().describe('Title of the walkthrough (e.g. "Zero-load request flow").'),
+        title: z.string().describe('Walkthrough title.'),
         description: z.string().optional().describe('High-level summary of the flow.'),
         scenario: z
           .string()
           .optional()
-          .describe('Optional concrete example scenario (e.g. "Zero-load initial payload").'),
+          .describe('Concrete example scenario (e.g. "Zero-load payload").'),
         steps: z
           .array(walkthroughStepSchema)
           .min(1)
-          .describe('Ordered list of steps following the logical flow.'),
+          .describe('Ordered steps following execution/implementation order.'),
         startAtStep: z
           .number()
           .int()
           .min(1)
           .optional()
-          .describe('1-based step index to open immediately (default: 1).'),
+          .describe('1-based step to open first (default: 1).'),
       },
-      handler: ({ id, title, description, scenario, steps, startAtStep }) => {
+      handler: async ({ id, title, description, scenario, steps: stepInputs, startAtStep }) => {
+        const { steps, warnings } = await resolveAndValidateSteps(stepInputs);
         const wt: Walkthrough = {
           id: id ?? `wt-${Date.now()}`,
           title,
@@ -166,10 +274,11 @@ export class WalkthroughModule implements VsAgentModule {
         return okResult({
           id: wt.id,
           title: wt.title,
-          scenario: wt.scenario ?? null,
+          ...(wt.scenario ? { scenario: wt.scenario } : {}),
           totalSteps: wt.steps.length,
           currentStep: snap.currentStepIndex + 1,
           currentStepTitle: snap.currentStep?.title ?? null,
+          ...(warnings.length > 0 ? { warnings } : {}),
         });
       },
     });
@@ -177,7 +286,7 @@ export class WalkthroughModule implements VsAgentModule {
     registry.registerTool({
       name: 'walkthrough_list',
       description:
-        'List saved walkthroughs in this workspace history, including whether each is active and any files that changed since it was created (staleFiles).',
+        'List saved walkthroughs in workspace history with active status and staleFiles.',
       inputSchema: {},
       handler: () => {
         const items = this.store.listHistory().map(({ entry, active, staleFiles }) => ({
@@ -196,7 +305,7 @@ export class WalkthroughModule implements VsAgentModule {
     registry.registerTool({
       name: 'walkthrough_open',
       description:
-        'Reopen a saved walkthrough from workspace history by id (resuming at its last step or a specific 1-based step). Returns active state plus any staleFiles that changed since creation.',
+        'Reopen a saved walkthrough by id at its last visited step or a given 1-based step.',
       inputSchema: {
         id: z.string().describe('Walkthrough id from walkthrough_list.'),
         step: z
@@ -204,10 +313,10 @@ export class WalkthroughModule implements VsAgentModule {
           .int()
           .min(1)
           .optional()
-          .describe('Optional 1-based step number to jump to. Defaults to last visited step.'),
+          .describe('1-based step to jump to (default: last visited).'),
       },
       handler: ({ id, step }) => {
-        const opened = openWithStaleWarning(id, step !== undefined ? step - 1 : undefined);
+        const opened = this.store.openFromHistory(id, step !== undefined ? step - 1 : undefined);
         if (!opened || !opened.snapshot.walkthrough) {
           return errorResult(`Walkthrough "${id}" not found in workspace history.`);
         }
@@ -216,10 +325,10 @@ export class WalkthroughModule implements VsAgentModule {
           active: true,
           id: snap.walkthrough!.id,
           title: snap.walkthrough!.title,
-          scenario: snap.walkthrough!.scenario ?? null,
+          ...(snap.walkthrough!.scenario ? { scenario: snap.walkthrough!.scenario } : {}),
           currentStepNumber: snap.currentStepIndex + 1,
           totalSteps: snap.walkthrough!.steps.length,
-          currentStep: snap.currentStep,
+          currentStep: snap.currentStep ? summarizeStep(snap.currentStep) : null,
           staleFiles: opened.staleFiles,
         });
       },
@@ -227,8 +336,7 @@ export class WalkthroughModule implements VsAgentModule {
 
     registry.registerTool({
       name: 'walkthrough_navigate',
-      description:
-        'Navigate the active walkthrough in VS Code: move to next step, previous step, or jump to a 1-based step number.',
+      description: 'Navigate the active walkthrough: next, previous, or goto a 1-based step.',
       inputSchema: {
         action: z.enum(['next', 'previous', 'goto']).describe('Navigation action.'),
         stepNumber: z
@@ -236,7 +344,7 @@ export class WalkthroughModule implements VsAgentModule {
           .int()
           .min(1)
           .optional()
-          .describe('Required when action is "goto" (1-based).'),
+          .describe('1-based step number (required for "goto").'),
       },
       handler: ({ action, stepNumber }) => {
         let snap;
@@ -259,7 +367,7 @@ export class WalkthroughModule implements VsAgentModule {
           walkthroughId: snap.walkthrough.id,
           currentStep: snap.currentStepIndex + 1,
           totalSteps: snap.walkthrough.steps.length,
-          step: snap.currentStep,
+          step: snap.currentStep ? summarizeStep(snap.currentStep) : null,
         });
       },
     });
@@ -267,55 +375,104 @@ export class WalkthroughModule implements VsAgentModule {
     registry.registerTool({
       name: 'walkthrough_update_step',
       description:
-        'Update a step in the active walkthrough (e.g. attach or refine live example variables, explanation, calls, or diff) and refresh VS Code immediately.',
+        'Update a step in the active walkthrough (symbol, location, explanation, variables, calls, or diff) and refresh VS Code.',
       inputSchema: {
         stepNumber: z
           .number()
           .int()
           .min(1)
           .optional()
-          .describe('1-based step number to update. Defaults to the currently active step.'),
-        scenario: z
+          .describe('1-based step to update (default: active step).'),
+        scenario: z.string().optional().describe('Updated walkthrough scenario label.'),
+        title: z.string().optional(),
+        filePath: z
           .string()
           .optional()
-          .describe('Optional updated scenario label for the walkthrough.'),
-        title: z.string().optional(),
+          .describe('Updated absolute or workspace-relative file path.'),
+        symbol: z
+          .string()
+          .optional()
+          .describe('Symbol name (e.g. "Class.method") to resolve exact lines via LSP.'),
+        startLine: z.number().int().min(1).optional().describe('Updated 1-based start line.'),
+        endLine: z.number().int().min(1).optional().describe('Updated 1-based end line.'),
         explanation: z.string().optional(),
         calls: z.array(z.string()).optional(),
         variables: z.array(variableTraceSchema).optional(),
         diff: stepDiffSchema.optional(),
       },
-      handler: ({ stepNumber, scenario, title, explanation, calls, variables, diff }) => {
+      handler: async ({
+        stepNumber,
+        scenario,
+        title,
+        filePath,
+        symbol,
+        startLine,
+        endLine,
+        explanation,
+        calls,
+        variables,
+        diff,
+      }) => {
         const current = this.store.getSnapshot();
         if (!current.walkthrough) {
           return errorResult('No active walkthrough.');
         }
         const idx = stepNumber !== undefined ? stepNumber - 1 : current.currentStepIndex;
-        const patch: Record<string, unknown> = {};
+        const existing = current.walkthrough.steps[idx];
+        if (!existing) {
+          return errorResult(`Invalid stepNumber ${idx + 1}.`);
+        }
+
+        const patch: Partial<WalkthroughStep> = {};
         if (title !== undefined) patch.title = title;
+        if (filePath !== undefined) patch.filePath = filePath;
+        if (startLine !== undefined) patch.startLine = startLine;
+        if (endLine !== undefined) patch.endLine = endLine;
         if (explanation !== undefined) patch.explanation = explanation;
         if (calls !== undefined) patch.calls = calls;
         if (variables !== undefined) patch.variables = variables;
         if (diff !== undefined) patch.diff = diff;
 
+        const warnings: string[] = [];
+        if (symbol !== undefined) {
+          patch.symbol = symbol;
+          const targetFilePath = filePath ?? existing.filePath;
+          const { match, pathOk } = await resolveSymbolForFile(
+            targetFilePath,
+            symbol,
+            new Map()
+          );
+          if (match) {
+            patch.startLine = match.startLine;
+            patch.endLine = match.endLine;
+          } else if (pathOk) {
+            warnings.push(
+              `Step ${idx + 1}: symbol "${symbol}" not found; keeping existing or provided lines.`
+            );
+          }
+        }
+
         const snap = this.store.updateStep(idx, patch, scenario);
-        if (!snap) {
+        if (!snap || !snap.walkthrough) {
           return errorResult(`Invalid stepNumber ${idx + 1}.`);
         }
 
+        const updatedStep = snap.walkthrough.steps[idx];
+        warnings.push(...validateStepLocation(updatedStep, idx + 1, inspectWorkspaceFile));
+
         return okResult({
           updatedStep: idx + 1,
-          scenario: snap.walkthrough?.scenario ?? null,
-          step: snap.walkthrough?.steps[idx],
+          ...(snap.walkthrough.scenario ? { scenario: snap.walkthrough.scenario } : {}),
+          step: summarizeStep(updatedStep),
           staleFiles: snap.staleFiles,
+          ...(warnings.length > 0 ? { warnings } : {}),
         });
       },
     });
 
     registry.registerTool({
       name: 'walkthrough_get_state',
-      description:
-        'Get the currently active walkthrough and step the user is viewing in VS Code (useful when the user asks questions about the current step).',
+      description: 'Get the active walkthrough and full current step being viewed in VS Code.',
       inputSchema: {},
       handler: () => {
         const snap = this.store.getSnapshot();
@@ -326,10 +483,10 @@ export class WalkthroughModule implements VsAgentModule {
           active: true,
           id: snap.walkthrough.id,
           title: snap.walkthrough.title,
-          scenario: snap.walkthrough.scenario ?? null,
+          ...(snap.walkthrough.scenario ? { scenario: snap.walkthrough.scenario } : {}),
           currentStepNumber: snap.currentStepIndex + 1,
           totalSteps: snap.walkthrough.steps.length,
-          currentStep: snap.currentStep,
+          currentStep: snap.currentStep ? sanitizeStepForState(snap.currentStep) : null,
           staleFiles: snap.staleFiles,
         });
       },
@@ -337,8 +494,7 @@ export class WalkthroughModule implements VsAgentModule {
 
     registry.registerTool({
       name: 'walkthrough_close',
-      description:
-        'Close the active walkthrough and clear its inline annotations and highlights. The walkthrough remains saved in workspace history.',
+      description: 'Close the active walkthrough and clear its visuals (remains in history).',
       inputSchema: {},
       handler: () => {
         this.store.closeActive();

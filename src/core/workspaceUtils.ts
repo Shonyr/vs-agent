@@ -201,6 +201,115 @@ export async function readFileAtGitRef(
 }
 
 /**
+ * Counts lines in a text string, matching VS Code's TextDocument.lineCount semantics
+ * (empty string = 1 line).
+ */
+export function countTextLines(text: string): number {
+  return text.split(/\r\n|\r|\n/).length;
+}
+
+/**
+ * Returns the lines of a file (preferring an already-open VS Code document so unsaved
+ * edits are reflected), or undefined if the path does not exist or is not a file.
+ */
+export function getFileLines(fileUri: vscode.Uri): string[] | undefined {
+  const targetKey = normalizePathForCompare(fileUri.fsPath);
+  const openDoc = vscode.workspace.textDocuments.find(
+    (doc) => doc.uri.scheme === 'file' && normalizePathForCompare(doc.uri.fsPath) === targetKey
+  );
+  if (openDoc) {
+    return openDoc.getText().split(/\r\n|\r|\n/);
+  }
+
+  try {
+    const stat = fs.statSync(fileUri.fsPath);
+    if (!stat.isFile()) {
+      return undefined;
+    }
+    return fs.readFileSync(fileUri.fsPath, 'utf8').split(/\r\n|\r|\n/);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Returns the line count of a file (preferring an already-open VS Code document
+ * so unsaved edits are reflected), or undefined if the path does not exist or is not a file.
+ */
+export function getFileLineCount(fileUri: vscode.Uri): number | undefined {
+  const lines = getFileLines(fileUri);
+  return lines?.length;
+}
+
+export interface DocumentFlatSymbol {
+  name: string;
+  qualifiedName: string;
+  startLine: number;
+  endLine: number;
+}
+
+function isDocumentSymbol(
+  item: vscode.DocumentSymbol | vscode.SymbolInformation
+): item is vscode.DocumentSymbol {
+  return 'range' in item && 'selectionRange' in item;
+}
+
+function collectDocumentSymbols(
+  symbols: vscode.DocumentSymbol[],
+  prefix: string,
+  out: DocumentFlatSymbol[]
+): void {
+  for (const sym of symbols) {
+    const qualifiedName = prefix ? `${prefix}.${sym.name}` : sym.name;
+    out.push({
+      name: sym.name,
+      qualifiedName,
+      startLine: sym.range.start.line + 1,
+      endLine: sym.range.end.line + 1,
+    });
+    if (sym.children && sym.children.length > 0) {
+      collectDocumentSymbols(sym.children, qualifiedName, out);
+    }
+  }
+}
+
+/**
+ * Queries VS Code's warm DocumentSymbolProvider (LSP) for a file and returns a flat list
+ * of 1-based symbol ranges. Returns an empty array if no LSP is available.
+ */
+export async function getDocumentFlatSymbols(uri: vscode.Uri): Promise<DocumentFlatSymbol[]> {
+  try {
+    await vscode.workspace.openTextDocument(uri);
+    const raw = await vscode.commands.executeCommand<
+      (vscode.DocumentSymbol | vscode.SymbolInformation)[] | undefined
+    >('vscode.executeDocumentSymbolProvider', uri);
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return [];
+    }
+
+    const out: DocumentFlatSymbol[] = [];
+    if (isDocumentSymbol(raw[0])) {
+      collectDocumentSymbols(raw as vscode.DocumentSymbol[], '', out);
+    } else {
+      for (const info of raw as vscode.SymbolInformation[]) {
+        const qualifiedName = info.containerName
+          ? `${info.containerName}.${info.name}`
+          : info.name;
+        out.push({
+          name: info.name,
+          qualifiedName,
+          startLine: info.location.range.start.line + 1,
+          endLine: info.location.range.end.line + 1,
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Computes the SHA-1 hex hash of a file on disk, or undefined if unreadable/missing.
  */
 export function computeFileSha1(fileUri: vscode.Uri): string | undefined {

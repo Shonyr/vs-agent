@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 import { runConfigureAgentsFlow } from './core/agentConfigurator.js';
 import { ensureStableBridgeInstalled, getStableBridgePath } from './core/bridgeInstaller.js';
+import { DiffService } from './core/diffService.js';
+import { HighlightManager } from './core/highlightManager.js';
 import { EmbeddedMcpServer } from './core/mcpServer.js';
 import { ToolRegistry } from './core/registry.js';
 import { SessionRegistry } from './core/sessionRegistry.js';
 import { VirtualContentProvider } from './core/virtualContent.js';
 import type { VsAgentModule } from './core/module.js';
-import { HighlightManager } from './modules/editor/highlightManager.js';
 import { EditorModule } from './modules/editor/editorModule.js';
 import { WalkthroughModule } from './modules/walkthrough/walkthroughModule.js';
 
@@ -45,12 +46,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const virtualContent = new VirtualContentProvider();
   virtualContent.register(context);
 
+  const diffService = new DiffService(virtualContent);
   const highlights = new HighlightManager();
   context.subscriptions.push(highlights);
 
   modules = [
-    new EditorModule(highlights, virtualContent),
-    new WalkthroughModule(highlights, virtualContent),
+    new EditorModule(highlights, diffService),
+    new WalkthroughModule(highlights, diffService),
   ];
 
   for (const mod of modules) {

@@ -1,13 +1,9 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import {
-  readFileAtGitRef,
-  resolveWorkspacePath,
-  toLineRange,
-  toWorkspaceRelativePath,
-} from '../../core/workspaceUtils.js';
-import { VirtualContentProvider } from '../../core/virtualContent.js';
-import { HighlightManager } from '../editor/highlightManager.js';
+import { DiffService } from '../../core/diffService.js';
+import { HighlightManager } from '../../core/highlightManager.js';
+import { sanitizeCommentThreadLabel } from '../../core/textUtils.js';
+import { resolveWorkspacePath, toLineRange } from '../../core/workspaceUtils.js';
 import type { VariableTrace, WalkthroughStep } from './types.js';
 import {
   WalkthroughStore,
@@ -45,7 +41,7 @@ export class HistoryTreeItem extends vscode.TreeItem {
     const wt = entry.walkthrough;
     super(wt.title, vscode.TreeItemCollapsibleState.None);
     this.walkthroughId = wt.id;
-    this.contextValue = 'walkthroughHistoryItem';
+    this.contextValue = active ? 'walkthroughHistoryItemActive' : 'walkthroughHistoryItem';
 
     const stepWord = wt.steps.length === 1 ? 'step' : 'steps';
     const staleTag = staleFiles.length > 0 ? ' · stale' : '';
@@ -187,7 +183,7 @@ export class WalkthroughStepsProvider implements vscode.TreeDataProvider<StepTre
           step,
           idx,
           idx === snap.currentStepIndex,
-          this.store.isStepFileStale(step)
+          this.store.isStepStale(idx)
         )
     );
   }
@@ -238,7 +234,7 @@ export class WalkthroughUI implements vscode.Disposable {
   constructor(
     private readonly store: WalkthroughStore,
     private readonly highlights: HighlightManager,
-    private readonly virtualContent: VirtualContentProvider
+    private readonly diffService: DiffService
   ) {
     this.commentController = vscode.comments.createCommentController(
       'vs-agent-walkthrough',
@@ -255,7 +251,7 @@ export class WalkthroughUI implements vscode.Disposable {
     });
 
     this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
-    this.statusBarItem.command = 'vsAgent.walkthrough.next';
+    this.statusBarItem.command = 'vsAgent.walkthroughSteps.focus';
 
     const hoverProvider = vscode.languages.registerHoverProvider({ scheme: 'file' }, {
       provideHover: (document, position) => this.provideVariableHover(document, position),
@@ -313,14 +309,15 @@ export class WalkthroughUI implements vscode.Disposable {
         uri,
         range,
         style: 'focus',
+        source: 'walkthrough',
         label: `[${stepNumber}/${total}] ${step.title}`,
       });
 
       this.renderCommentThread(uri, range, snap);
       this.applyInlineVariableDecorations(snap);
 
-      this.statusBarItem.text = `$(compass) ${snap.walkthrough.title} (${stepNumber}/${total}) →`;
-      this.statusBarItem.tooltip = `${step.title}\nClick or press Alt+Shift+Right for next step, Alt+Shift+Left for previous.`;
+      this.statusBarItem.text = `$(compass) ${snap.walkthrough.title} (${stepNumber}/${total})`;
+      this.statusBarItem.tooltip = `${step.title}\nClick to open Walkthrough Steps · Alt+Shift+Right/Left to navigate · Alt+Shift+Escape to close.`;
       this.statusBarItem.show();
     } catch (err) {
       if (seq !== this.renderSeq) {
@@ -348,51 +345,25 @@ export class WalkthroughUI implements vscode.Disposable {
       return;
     }
 
-    const rightUri = resolveWorkspacePath(step.filePath);
-    const relPath = toWorkspaceRelativePath(rightUri);
-    let leftText = '';
-    let refLabel: string;
+    const stepNumber = snap.currentStepIndex + 1;
+    const result = await this.diffService.openDiff({
+      filePath: step.filePath,
+      gitRef: diffSpec.gitRef,
+      beforeContent: diffSpec.beforeContent,
+      virtualKeyPrefix: `walkthrough-diff/${snap.walkthrough.id}/step-${stepNumber}`,
+      title: (refLabel, fileName) => `[Step ${stepNumber}] ${fileName} (${refLabel} ↔ current)`,
+      focusRange: { startLine: step.startLine, endLine: step.endLine },
+      onBeforeOpen: () => {
+        if (this.activeThread) {
+          this.activeThread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
+        }
+      },
+    });
 
-    if (diffSpec.beforeContent !== undefined) {
-      leftText = diffSpec.beforeContent;
-      refLabel = 'before';
-    } else {
-      const requestedRef = diffSpec.gitRef ?? 'HEAD';
-      const gitResult = await readFileAtGitRef(rightUri, requestedRef);
-      if (gitResult.kind === 'error') {
-        void vscode.window.showErrorMessage(
-          `VS Agent: Cannot open diff for ${relPath}: ${gitResult.message}`
-        );
-        return;
-      }
-      if (gitResult.kind === 'new-file') {
-        leftText = '';
-        refLabel = 'new file';
-      } else {
-        leftText = gitResult.content;
-        refLabel = requestedRef;
-      }
-    }
-
-    const ext = path.extname(rightUri.fsPath);
-    const leftUri = this.virtualContent.setContent(
-      `walkthrough-diff/${snap.walkthrough.id}/step-${snap.currentStepIndex + 1}/${relPath}${
-        ext ? '' : '.txt'
-      }`,
-      leftText
-    );
-
-    if (this.activeThread) {
-      this.activeThread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
-    }
-
-    const title = `[Step ${snap.currentStepIndex + 1}] ${path.basename(rightUri.fsPath)} (${refLabel} ↔ current)`;
-    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title);
-
-    if (vscode.window.activeTextEditor) {
-      const doc = vscode.window.activeTextEditor.document;
-      const range = toLineRange(doc, step.startLine, step.endLine);
-      vscode.window.activeTextEditor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+    if (!result.ok) {
+      void vscode.window.showErrorMessage(
+        `VS Agent: Cannot open diff for ${step.filePath}: ${result.message}`
+      );
     }
   }
 
@@ -415,6 +386,11 @@ export class WalkthroughUI implements vscode.Disposable {
     md.supportThemeIcons = true;
 
     md.appendMarkdown(`### ${step.title}\n\n`);
+    if (this.store.isStepStale(snap.currentStepIndex)) {
+      md.appendMarkdown(
+        `> $(warning) *File modified since this walkthrough was created — line numbers may have shifted.*\n\n`
+      );
+    }
     md.appendMarkdown(`${step.explanation}\n`);
 
     if (step.calls && step.calls.length > 0) {
@@ -446,7 +422,7 @@ export class WalkthroughUI implements vscode.Disposable {
     const anchorLine = range.end.line;
     const anchorRange = new vscode.Range(anchorLine, 0, anchorLine, 0);
     const thread = this.commentController.createCommentThread(uri, anchorRange, [comment]);
-    thread.label = `${wt.title} · Step ${stepNumber} of ${total}`;
+    thread.label = sanitizeCommentThreadLabel(`${wt.title} · Step ${stepNumber} of ${total}`);
     thread.canReply = false;
     thread.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
     this.activeThread = thread;
