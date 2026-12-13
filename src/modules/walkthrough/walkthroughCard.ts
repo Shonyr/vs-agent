@@ -17,7 +17,15 @@ const BADGE_META: Record<StepBadge, { icon: string; label: string; color: string
   tip: { icon: '$(lightbulb)', label: 'TIP', color: '#3fb950', bg: 'rgba(63, 185, 80, 0.16)' },
   breaking: { icon: '$(flame)', label: 'BREAKING', color: '#f14c4c', bg: 'rgba(241, 76, 76, 0.16)' },
   new: { icon: '$(sparkle)', label: 'NEW', color: '#a371f7', bg: 'rgba(163, 113, 247, 0.16)' },
+  concept: { icon: '$(book)', label: 'CONCEPT', color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.16)' },
 };
+
+const PANE_COLORS: ReadonlyArray<{ color: string; bg: string }> = [
+  { color: '#d99b26', bg: 'rgba(217, 155, 38, 0.18)' },
+  { color: '#58a6ff', bg: 'rgba(88, 166, 255, 0.18)' },
+  { color: '#3fb950', bg: 'rgba(63, 185, 80, 0.18)' },
+  { color: '#a371f7', bg: 'rgba(163, 113, 247, 0.18)' },
+];
 
 const CALLOUT_STYLE_ICON: Record<NonNullable<StepCallout['style']>, string> = {
   focus: '$(symbol-color)',
@@ -143,19 +151,50 @@ function renderVariableItem(v: VariableTrace, index: number): string {
   return `- \`${v.name}\`: \`${preview}\`${notePart} · [${actionLabel}](${inspectUri}) · [$(copy)](${copyUri})\n`;
 }
 
+export function renderPaneBadgeHtml(label: string, colorIndex: number): string {
+  const palette = PANE_COLORS[((colorIndex % PANE_COLORS.length) + PANE_COLORS.length) % PANE_COLORS.length];
+  return `<span style="color:${palette.color};background-color:${palette.bg};">&nbsp;<b>${escapeHtml(label)}</b>&nbsp;</span>`;
+}
+
+export interface StepCardStageMeta {
+  title: string;
+  summary?: string;
+  stageNumber: number;
+  totalStages: number;
+  isFirstStepOfStage: boolean;
+}
+
 export interface StepCardRenderOptions {
   step: WalkthroughStep;
   scenario?: string;
   isStale: boolean;
+  stage?: StepCardStageMeta;
+  activePane?: { label: string; colorIndex: number };
 }
 
 export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
-  const { step, scenario, isStale } = options;
+  const { step, scenario, isStale, stage, activePane } = options;
   const callouts = step.callouts ?? [];
   const parts: string[] = [];
 
+  if (stage) {
+    if (stage.isFirstStepOfStage) {
+      const summaryPart = stage.summary ? ` — ${stage.summary}` : '';
+      parts.push(
+        `> **Stage ${stage.stageNumber}/${stage.totalStages}: ${escapeHtml(stage.title)}**${summaryPart}\n\n`
+      );
+    } else {
+      parts.push(
+        `*Stage ${stage.stageNumber}/${stage.totalStages}: ${escapeHtml(stage.title)}*\n\n`
+      );
+    }
+  }
+
+  const panePrefix = activePane
+    ? `${renderPaneBadgeHtml(activePane.label, activePane.colorIndex)}&nbsp; `
+    : '';
   const badgePrefix = step.badge ? `${renderBadgeHtml(step.badge)}&nbsp; ` : '';
-  parts.push(`### ${badgePrefix}${escapeHtml(step.title)}\n\n`);
+  parts.push(`### ${panePrefix}${badgePrefix}${escapeHtml(step.title)}\n\n`);
 
   if (isStale) {
     parts.push(
@@ -186,7 +225,7 @@ export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
 
   if (step.variables && step.variables.length > 0) {
     const scenarioTag = scenario ? ` (${escapeHtml(scenario)})` : '';
-    parts.push(`\n**Live Example Data${scenarioTag}:**\n`);
+    parts.push(`\n**Live Example Data${scenarioTag}** *(illustrative)*:\n`);
     for (let i = 0; i < step.variables.length; i++) {
       parts.push(renderVariableItem(step.variables[i], i));
     }
@@ -199,9 +238,16 @@ export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
   return parts.join('');
 }
 
-export function buildCalloutCardMarkdown(callout: StepCallout, stepTitle: string): string {
+export function buildCalloutCardMarkdown(
+  callout: StepCallout,
+  stepTitle: string,
+  resolvedStyle?: string
+): string {
   const style = callout.style ?? 'warning';
-  const badgeHtml = renderBadgeHtml(CALLOUT_STYLE_BADGE[style]);
+  const badgeHtml =
+    resolvedStyle === 'callout-contrast'
+      ? `<span style="color:#f43f5e;background-color:rgba(244, 63, 94, 0.18);">&nbsp;$(symbol-color)&nbsp;<b>KEY SPOT</b>&nbsp;</span>`
+      : renderBadgeHtml(CALLOUT_STYLE_BADGE[style]);
   const lineTag = formatLineTag(callout.startLine, callout.endLine);
   const backUri = buildCommandUri('vsAgent.walkthrough.focusStepCard');
 

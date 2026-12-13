@@ -42,7 +42,7 @@ export function collectCappedTabs(
   };
 }
 
-const STYLE_ICON_SPEC: Record<HighlightStyle, { icon: string; color: string }> = {
+const STYLE_ICON_SPEC: Partial<Record<HighlightStyle, { icon: string; color: string }>> = {
   focus: { icon: 'symbol-color', color: 'charts.blue' },
   info: { icon: 'info', color: 'charts.purple' },
   added: { icon: 'diff-added', color: 'charts.green' },
@@ -66,7 +66,7 @@ class HighlightTreeItem extends vscode.TreeItem {
       ? vscode.TreeItemCheckboxState.Unchecked
       : vscode.TreeItemCheckboxState.Checked;
 
-    const spec = STYLE_ICON_SPEC[entry.style];
+    const spec = STYLE_ICON_SPEC[entry.style] ?? { icon: 'symbol-color', color: 'charts.blue' };
     this.iconPath = entry.hidden
       ? new vscode.ThemeIcon('eye-closed')
       : new vscode.ThemeIcon(spec.icon, new vscode.ThemeColor(spec.color));

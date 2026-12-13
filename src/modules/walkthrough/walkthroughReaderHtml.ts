@@ -18,6 +18,7 @@ const BADGE_LABEL: Record<StepBadge, string> = {
   tip: 'TIP',
   breaking: 'BREAKING',
   new: 'NEW',
+  concept: 'CONCEPT',
 };
 
 function escapeAttr(input: string): string {
@@ -59,7 +60,11 @@ function findCalloutIndex(callouts: StepCallout[], token: string): number {
   });
 }
 
-function renderInlineMarkdown(escapedText: string, callouts: StepCallout[]): string {
+function renderInlineMarkdown(
+  escapedText: string,
+  callouts: StepCallout[],
+  calloutStyles?: string[]
+): string {
   // Split out inline code spans first so markdown syntax inside backticks is untouched
   const segments = escapedText.split(/(`[^`\n]+`)/g);
   return segments
@@ -78,7 +83,7 @@ function renderInlineMarkdown(escapedText: string, callouts: StepCallout[]): str
             return raw;
           }
           const c = callouts[idx];
-          const styleClass = `callout-${c.style ?? 'warning'}`;
+          const styleClass = calloutStyles?.[idx] ?? `callout-${c.style ?? 'warning'}`;
           const lineTag = formatLineTag(c.startLine, c.endLine);
           return `<button type="button" class="inline-callout-link ${styleClass}" data-action="focusCallout" data-index="${idx}">${escapeHtml(c.label)} <span class="muted">(${lineTag})</span></button>`;
         });
@@ -101,7 +106,11 @@ function renderInlineMarkdown(escapedText: string, callouts: StepCallout[]): str
 /**
  * Converts agent-authored Markdown into safe HTML (escapes all raw HTML first).
  */
-export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout[] = []): string {
+export function renderSafeMarkdownToHtml(
+  markdown: string,
+  callouts: StepCallout[] = [],
+  calloutStyles?: string[]
+): string {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
   let inCodeBlock = false;
@@ -114,7 +123,7 @@ export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout
       return;
     }
     const html = paragraphLines
-      .map((line) => renderInlineMarkdown(escapeHtml(line), callouts))
+      .map((line) => renderInlineMarkdown(escapeHtml(line), callouts, calloutStyles))
       .join('<br>');
     out.push(`<p>${html}</p>`);
     paragraphLines = [];
@@ -166,7 +175,9 @@ export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout
       flushParagraph();
       closeList();
       const level = Math.min(4, headingMatch[1].length + 2);
-      out.push(`<h${level}>${renderInlineMarkdown(escapeHtml(headingMatch[2]), callouts)}</h${level}>`);
+      out.push(
+        `<h${level}>${renderInlineMarkdown(escapeHtml(headingMatch[2]), callouts, calloutStyles)}</h${level}>`
+      );
       continue;
     }
 
@@ -175,7 +186,7 @@ export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout
       flushParagraph();
       closeList();
       out.push(
-        `<blockquote>${renderInlineMarkdown(escapeHtml(quoteMatch[1]), callouts)}</blockquote>`
+        `<blockquote>${renderInlineMarkdown(escapeHtml(quoteMatch[1]), callouts, calloutStyles)}</blockquote>`
       );
       continue;
     }
@@ -188,7 +199,7 @@ export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout
         out.push('<ul>');
         listType = 'ul';
       }
-      out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]), callouts)}</li>`);
+      out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]), callouts, calloutStyles)}</li>`);
       continue;
     }
 
@@ -200,7 +211,7 @@ export function renderSafeMarkdownToHtml(markdown: string, callouts: StepCallout
         out.push('<ol>');
         listType = 'ol';
       }
-      out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]), callouts)}</li>`);
+      out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]), callouts, calloutStyles)}</li>`);
       continue;
     }
 
@@ -240,16 +251,47 @@ function renderVariableRow(v: VariableTrace, index: number): string {
   return `<li class="var-item"><div class="var-main"><code class="var-name">${escapeHtml(v.name)}</code><span class="var-val">${valueHtml}</span>${actionsHtml}</div>${noteHtml}</li>`;
 }
 
+export interface ReaderStageMeta {
+  title: string;
+  summary?: string;
+  stageNumber: number;
+  totalStages: number;
+  isFirstStepOfStage: boolean;
+}
+
+export interface ReaderPanePill {
+  paneId: string;
+  label: string;
+  colorIndex: number;
+  slot: number;
+  status: 'active' | 'visible' | 'hidden';
+  isVisible?: boolean;
+  lastStepIndex?: number;
+  firstStepIndex?: number;
+}
+
 export interface WalkthroughReaderHtmlOptions {
   nonce: string;
   walkthrough?: Walkthrough;
   stepIndex: number;
   isStale: boolean;
   activeCalloutIndex?: number;
+  calloutStyles?: string[];
+  stage?: ReaderStageMeta;
+  panePills?: ReaderPanePill[];
 }
 
 export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions): string {
-  const { nonce, walkthrough, stepIndex, isStale, activeCalloutIndex } = options;
+  const {
+    nonce,
+    walkthrough,
+    stepIndex,
+    isStale,
+    activeCalloutIndex,
+    calloutStyles,
+    stage,
+    panePills,
+  } = options;
 
   const step: WalkthroughStep | undefined = walkthrough?.steps[stepIndex];
   const total = walkthrough?.steps.length ?? 0;
@@ -281,20 +323,20 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       : '';
 
     const scenarioHtml = walkthrough.scenario
-      ? `<span class="scenario-pill" title="Example scenario">${escapeHtml(walkthrough.scenario)}</span>`
+      ? `<span class="scenario-pill" title="Scenario: ${escapeAttr(walkthrough.scenario)}">${escapeHtml(walkthrough.scenario)}</span>`
       : '';
 
     const lineTag = formatLineTag(step.startLine, step.endLine);
     const fileChipLabel = `${getFileBaseName(step.filePath)} · ${lineTag}`;
 
-    const explanationHtml = renderSafeMarkdownToHtml(step.explanation, callouts);
+    const explanationHtml = renderSafeMarkdownToHtml(step.explanation, callouts, calloutStyles);
 
     const sideSections: string[] = [];
 
     if (callouts.length > 0) {
       const chips = callouts
         .map((c, idx) => {
-          const styleClass = `callout-${c.style ?? 'warning'}`;
+          const styleClass = calloutStyles?.[idx] ?? `callout-${c.style ?? 'warning'}`;
           const isSelected = activeCalloutIndex === idx;
           return `<button type="button" class="chip ${styleClass}${isSelected ? ' selected' : ''}" data-action="focusCallout" data-index="${idx}">${escapeHtml(c.label)} <span class="muted">${formatLineTag(c.startLine, c.endLine)}</span></button>`;
         })
@@ -303,7 +345,8 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       let activeNoteHtml = '';
       if (activeCalloutIndex !== undefined && callouts[activeCalloutIndex]) {
         const activeCallout = callouts[activeCalloutIndex];
-        const styleClass = `callout-${activeCallout.style ?? 'warning'}`;
+        const styleClass =
+          calloutStyles?.[activeCalloutIndex] ?? `callout-${activeCallout.style ?? 'warning'}`;
         const noteBody = activeCallout.note
           ? renderSafeMarkdownToHtml(activeCallout.note, [])
           : '<p class="muted">Focused in editor.</p>';
@@ -346,8 +389,8 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     if (variables.length > 0) {
       const varRows = variables.map((v, idx) => renderVariableRow(v, idx)).join('');
       const varHeading = walkthrough.scenario
-        ? `Live Example Data (${escapeHtml(walkthrough.scenario)})`
-        : 'Live Example Data';
+        ? `Live Example Data (${escapeHtml(walkthrough.scenario)}) · Illustrative`
+        : 'Live Example Data · Illustrative';
       sideSections.push(`
         <section class="meta-section">
           <div class="section-label">${varHeading}</div>
@@ -365,6 +408,45 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       `);
     }
 
+    let paneBarHtml = '';
+    if (panePills && panePills.length > 0) {
+      const pillsHtml = panePills
+        .map((p) => {
+          const colorCls = `pane-color-${((p.colorIndex % 4) + 4) % 4}`;
+          const visibleNow = p.isVisible ?? (p.status === 'active' || p.status === 'visible');
+          const dot = p.status === 'active' ? '●' : visibleNow ? '○' : '◌';
+          const stateCls =
+            p.status === 'active' && !visibleNow ? 'pane-active pane-covered' : `pane-${p.status}`;
+          let tooltip: string;
+          if (p.status === 'active' && visibleNow) {
+            tooltip = `Active step project (Col ${p.slot + 1}) — click to focus`;
+          } else if (p.status === 'active' && !visibleNow) {
+            tooltip = `Active step project (covered) — click to bring back to Col ${p.slot + 1}`;
+          } else if (visibleNow) {
+            tooltip = `Visible in Col ${p.slot + 1} — click to focus`;
+          } else if (p.lastStepIndex !== undefined) {
+            tooltip = `Hidden project (last seen Step ${p.lastStepIndex + 1}) — click to view in Col ${p.slot + 1}`;
+          } else if (p.firstStepIndex !== undefined) {
+            tooltip = `Upcoming project (first seen Step ${p.firstStepIndex + 1}) — click to view in Col ${p.slot + 1}`;
+          } else {
+            tooltip = p.label;
+          }
+          const colTag = visibleNow ? ` <span class="pane-col">Col ${p.slot + 1}</span>` : '';
+          return `<button type="button" class="pane-pill ${colorCls} ${stateCls}" data-action="focusPane" data-target="${escapeAttr(p.paneId)}" title="${escapeAttr(tooltip)}"><span class="pane-dot">${dot}</span> ${escapeHtml(p.label)}${colTag}</button>`;
+        })
+        .join('');
+      paneBarHtml = `<div class="pane-bar"><span class="pane-bar-label">Projects</span>${pillsHtml}</div>`;
+    }
+
+    let stageHtml = '';
+    if (stage) {
+      const summaryHtml =
+        stage.isFirstStepOfStage && stage.summary
+          ? `<div class="stage-summary">${renderInlineMarkdown(escapeHtml(stage.summary), [])}</div>`
+          : '';
+      stageHtml = `<div class="stage-banner${stage.isFirstStepOfStage ? ' stage-first' : ''}"><div class="stage-eyebrow">Stage ${stage.stageNumber}/${stage.totalStages} · ${escapeHtml(stage.title)}</div>${summaryHtml}</div>`;
+    }
+
     bodyHtml = `
       <header class="toolbar">
         <div class="toolbar-meta">
@@ -379,9 +461,11 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
           <button type="button" class="nav-btn primary" data-action="next"${hasNext ? '' : ' disabled'} title="Next Step (Alt+Shift+Right)">Next →</button>
         </div>
       </header>
+      ${paneBarHtml}
       <main class="content${hasSideMeta ? ' two-col' : ''}">
         <article class="narrative">
           ${staleHtml}
+          ${stageHtml}
           <h2 class="step-heading">${badgeHtml}${escapeHtml(step.title)}</h2>
           <div class="markdown">${explanationHtml}</div>
         </article>
@@ -420,7 +504,7 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     }
     .toolbar {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -431,10 +515,12 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     }
     .toolbar-meta {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       gap: 8px;
+      flex: 1 1 auto;
       min-width: 0;
+      overflow: hidden;
     }
     .step-counter {
       font-weight: 600;
@@ -443,15 +529,17 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       border-radius: 999px;
       background: var(--vscode-badge-background);
       color: var(--vscode-badge-foreground);
+      flex: 0 0 auto;
       white-space: nowrap;
     }
     .wt-title {
       font-weight: 600;
       opacity: 0.9;
+      flex: 0 1 auto;
+      min-width: 60px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-width: 280px;
     }
     .scenario-pill {
       font-size: 0.85em;
@@ -460,6 +548,11 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       background: var(--vscode-textBlockQuote-background);
       border: 1px solid var(--vscode-widget-border, transparent);
       opacity: 0.9;
+      flex: 0 2 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .file-chip {
       font-family: var(--vscode-editor-font-family, monospace);
@@ -470,15 +563,27 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       background: transparent;
       color: var(--vscode-textLink-foreground);
       cursor: pointer;
+      flex: 0 0 auto;
+      white-space: nowrap;
     }
     .file-chip:hover {
       background: var(--vscode-list-hoverBackground);
     }
     .toolbar-actions {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       gap: 6px;
+      flex: 0 0 auto;
+      margin-left: auto;
+    }
+    @media (max-width: 520px) {
+      .toolbar {
+        flex-wrap: wrap;
+      }
+      .scenario-pill {
+        display: none;
+      }
     }
     .nav-btn {
       font-family: inherit;
@@ -554,10 +659,96 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     .badge-tip { color: #3fb950; background: rgba(63, 185, 80, 0.16); }
     .badge-breaking { color: #f14c4c; background: rgba(241, 76, 76, 0.16); }
     .badge-new { color: #a371f7; background: rgba(163, 113, 247, 0.16); }
-    .callout-focus { --chip-accent: #3794ff; }
-    .callout-info { --chip-accent: #3794ff; }
-    .callout-added { --chip-accent: #3fb950; }
-    .callout-warning { --chip-accent: #cca700; }
+    .badge-concept { color: #2dd4bf; background: rgba(45, 212, 191, 0.16); }
+    .callout-focus { --chip-accent: #38bdf8; }
+    .callout-info { --chip-accent: #a855f7; }
+    .callout-added { --chip-accent: #22c55e; }
+    .callout-warning { --chip-accent: #eab308; }
+    .callout-contrast { --chip-accent: #f43f5e; }
+    .pane-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-widget-border));
+      background: var(--vscode-editor-background);
+      flex: 0 0 auto;
+    }
+    .pane-bar-label {
+      font-size: 0.76em;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      opacity: 0.65;
+      margin-right: 2px;
+    }
+    .pane-color-0 { --pane-accent: #d99b26; --pane-bg: rgba(217, 155, 38, 0.18); }
+    .pane-color-1 { --pane-accent: #58a6ff; --pane-bg: rgba(88, 166, 255, 0.18); }
+    .pane-color-2 { --pane-accent: #3fb950; --pane-bg: rgba(63, 185, 80, 0.18); }
+    .pane-color-3 { --pane-accent: #a371f7; --pane-bg: rgba(163, 113, 247, 0.18); }
+    .pane-pill {
+      font-family: inherit;
+      font-size: 0.84em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--pane-accent);
+      background: transparent;
+      color: var(--vscode-foreground);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .pane-pill:hover {
+      background: var(--vscode-list-hoverBackground);
+    }
+    .pane-pill.pane-active {
+      background: var(--pane-bg);
+      font-weight: 600;
+    }
+    .pane-pill.pane-covered {
+      border-style: dashed;
+      opacity: 0.85;
+    }
+    .pane-pill.pane-visible {
+      opacity: 0.88;
+    }
+    .pane-pill.pane-hidden {
+      border-style: dashed;
+      opacity: 0.68;
+    }
+    .pane-dot {
+      color: var(--pane-accent);
+      font-size: 0.9em;
+      line-height: 1;
+    }
+    .pane-col {
+      font-size: 0.85em;
+      opacity: 0.7;
+    }
+    .stage-banner {
+      margin-bottom: 6px;
+    }
+    .stage-banner.stage-first {
+      padding: 6px 10px;
+      border-radius: 4px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-textBlockQuote-background);
+      margin-bottom: 10px;
+    }
+    .stage-eyebrow {
+      font-size: 0.8em;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--vscode-textLink-foreground);
+    }
+    .stage-summary {
+      margin-top: 2px;
+      font-size: 0.9em;
+      opacity: 0.9;
+    }
     .stale-banner {
       margin-bottom: 8px;
       padding: 6px 10px;

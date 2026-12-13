@@ -55,6 +55,13 @@
           ],
           "description": "Where to display the active walkthrough step card."
         },
+        "vsAgent.walkthrough.maxVisiblePanes": {
+          "type": "number",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Maximum number of parallel editor columns used during multi-pane walkthroughs. When a walkthrough spans more projects than visible columns, projects keep fixed columns using hub-aware slot assignment."
+        },
         "vsAgent.allowOutsideWorkspace": {
           "type": "boolean",
           "default": false,

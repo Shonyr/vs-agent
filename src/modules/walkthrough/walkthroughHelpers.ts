@@ -1,4 +1,9 @@
-import type { WalkthroughStep } from './types.js';
+import type {
+  Walkthrough,
+  WalkthroughPane,
+  WalkthroughStage,
+  WalkthroughStep,
+} from './types.js';
 
 export interface StepLocationInfo {
   ok: boolean;
@@ -19,12 +24,50 @@ export interface CompactStepSummary {
   title: string;
   filePath: string;
   symbol?: string;
+  stageId?: string;
+  pane?: string;
   startLine: number;
   endLine: number;
   badge?: string;
   calloutCount?: number;
   hasDiff?: boolean;
   variableCount?: number;
+}
+
+export interface ResolvedStageContext {
+  stage: WalkthroughStage;
+  stageNumber: number;
+  totalStages: number;
+  isFirstStepOfStage: boolean;
+}
+
+export interface PaneSlotStep {
+  slot: number;
+  paneId: string;
+  label: string;
+  colorIndex: number;
+  stepIndex: number;
+  isActive: boolean;
+}
+
+export interface PanePillState {
+  paneId: string;
+  label: string;
+  colorIndex: number;
+  slot: number;
+  status: 'active' | 'visible' | 'hidden';
+  isVisible: boolean;
+  lastStepIndex?: number;
+  firstStepIndex?: number;
+}
+
+export interface MultiPaneViewState {
+  enabled: boolean;
+  visibleSlotCount: number;
+  activePaneId?: string;
+  activeSlot: number;
+  slotSteps: PaneSlotStep[];
+  panePills: PanePillState[];
 }
 
 function stripSignature(name: string): string {
@@ -216,6 +259,8 @@ export function summarizeStep(step: WalkthroughStep): CompactStepSummary {
     title: step.title,
     filePath: step.filePath,
     ...(step.symbol ? { symbol: step.symbol } : {}),
+    ...(step.stageId ? { stageId: step.stageId } : {}),
+    ...(step.pane ? { pane: step.pane } : {}),
     startLine: step.startLine,
     endLine: step.endLine ?? step.startLine,
   };
@@ -232,6 +277,473 @@ export function summarizeStep(step: WalkthroughStep): CompactStepSummary {
     summary.variableCount = step.variables.length;
   }
   return summary;
+}
+
+export function resolveStageContext(
+  walkthrough: Walkthrough | undefined,
+  stepIndex: number
+): ResolvedStageContext | undefined {
+  if (!walkthrough?.stages || walkthrough.stages.length === 0) {
+    return undefined;
+  }
+  const step = walkthrough.steps[stepIndex];
+  if (!step?.stageId) {
+    return undefined;
+  }
+  const stageIdx = walkthrough.stages.findIndex((s) => s.id === step.stageId);
+  if (stageIdx < 0) {
+    return undefined;
+  }
+  const prevStep = stepIndex > 0 ? walkthrough.steps[stepIndex - 1] : undefined;
+  return {
+    stage: walkthrough.stages[stageIdx],
+    stageNumber: stageIdx + 1,
+    totalStages: walkthrough.stages.length,
+    isFirstStepOfStage: prevStep?.stageId !== step.stageId,
+  };
+}
+
+function dedupePanes(panes: WalkthroughPane[]): WalkthroughPane[] {
+  const seen = new Set<string>();
+  const unique: WalkthroughPane[] = [];
+  for (const p of panes) {
+    if (!seen.has(p.id)) {
+      seen.add(p.id);
+      unique.push(p);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Assigns each pane a deterministic sticky column slot (0..slotCount-1) for the lifetime
+ * of a walkthrough. When panes exceed maxVisiblePanes, the hub pane(s) with the most
+ * cross-pane transitions get dedicated columns and less-coupled panes share a slot.
+ */
+export function assignPaneSlots(
+  panes: WalkthroughPane[],
+  steps: WalkthroughStep[],
+  maxVisiblePanes: number
+): Map<string, number> {
+  const uniquePanes = dedupePanes(panes);
+  const slotMap = new Map<string, number>();
+  if (uniquePanes.length === 0) {
+    return slotMap;
+  }
+
+  const slotCount = Math.max(1, Math.min(Math.floor(maxVisiblePanes) || 1, uniquePanes.length));
+  if (slotCount === 1) {
+    for (const p of uniquePanes) {
+      slotMap.set(p.id, 0);
+    }
+    return slotMap;
+  }
+
+  if (uniquePanes.length <= slotCount) {
+    uniquePanes.forEach((p, idx) => slotMap.set(p.id, idx));
+    return slotMap;
+  }
+
+  const validIds = new Set(uniquePanes.map((p) => p.id));
+  const firstSeen = new Map<string, number>();
+  steps.forEach((s, idx) => {
+    if (s.pane && validIds.has(s.pane) && !firstSeen.has(s.pane)) {
+      firstSeen.set(s.pane, idx);
+    }
+  });
+  uniquePanes.forEach((p, idx) => {
+    if (!firstSeen.has(p.id)) {
+      firstSeen.set(p.id, steps.length + idx);
+    }
+  });
+
+  const degree = new Map<string, number>();
+  const pairWeight = new Map<string, Map<string, number>>();
+  for (const p of uniquePanes) {
+    degree.set(p.id, 0);
+    pairWeight.set(p.id, new Map());
+  }
+
+  let prevPane: string | undefined;
+  for (const s of steps) {
+    if (!s.pane || !validIds.has(s.pane)) {
+      continue;
+    }
+    if (prevPane && prevPane !== s.pane) {
+      degree.set(prevPane, (degree.get(prevPane) ?? 0) + 1);
+      degree.set(s.pane, (degree.get(s.pane) ?? 0) + 1);
+      const mapA = pairWeight.get(prevPane)!;
+      mapA.set(s.pane, (mapA.get(s.pane) ?? 0) + 1);
+      const mapB = pairWeight.get(s.pane)!;
+      mapB.set(prevPane, (mapB.get(prevPane) ?? 0) + 1);
+    }
+    prevPane = s.pane;
+  }
+
+  // Pick top (slotCount - 1) hub panes by transition degree (ties broken by earliest appearance)
+  const byHubPriority = [...uniquePanes].sort((a, b) => {
+    const degDiff = (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0);
+    if (degDiff !== 0) {
+      return degDiff;
+    }
+    return (firstSeen.get(a.id) ?? 0) - (firstSeen.get(b.id) ?? 0);
+  });
+
+  const dedicatedIds = new Set(byHubPriority.slice(0, slotCount - 1).map((p) => p.id));
+  const nonHubsByFirstSeen = uniquePanes
+    .filter((p) => !dedicatedIds.has(p.id))
+    .sort((a, b) => (firstSeen.get(a.id) ?? 0) - (firstSeen.get(b.id) ?? 0));
+
+  // Seed each visible column with dedicated hubs + earliest non-hub, ordered left-to-right by firstSeen
+  const seeds = [
+    ...uniquePanes.filter((p) => dedicatedIds.has(p.id)),
+    nonHubsByFirstSeen[0],
+  ].sort((a, b) => (firstSeen.get(a.id) ?? 0) - (firstSeen.get(b.id) ?? 0));
+
+  const slotMembers: string[][] = Array.from({ length: slotCount }, () => []);
+  const dedicatedSlots = new Set<number>();
+
+  seeds.forEach((pane, slotIdx) => {
+    slotMap.set(pane.id, slotIdx);
+    slotMembers[slotIdx].push(pane.id);
+    if (dedicatedIds.has(pane.id)) {
+      dedicatedSlots.add(slotIdx);
+    }
+  });
+
+  // Assign remaining panes to non-dedicated slot minimizing direct transition conflicts
+  const candidateSlots: number[] = [];
+  for (let s = 0; s < slotCount; s++) {
+    if (!dedicatedSlots.has(s)) {
+      candidateSlots.push(s);
+    }
+  }
+  const fallbackSlots = candidateSlots.length > 0 ? candidateSlots : Array.from({ length: slotCount }, (_, i) => i);
+
+  for (const pane of nonHubsByFirstSeen.slice(1)) {
+    let bestSlot = fallbackSlots[0];
+    let bestConflict = Number.POSITIVE_INFINITY;
+    let bestSize = Number.POSITIVE_INFINITY;
+
+    for (const s of fallbackSlots) {
+      let conflict = 0;
+      for (const memberId of slotMembers[s]) {
+        conflict += pairWeight.get(pane.id)?.get(memberId) ?? 0;
+      }
+      const size = slotMembers[s].length;
+      if (
+        conflict < bestConflict ||
+        (conflict === bestConflict && size < bestSize)
+      ) {
+        bestConflict = conflict;
+        bestSize = size;
+        bestSlot = s;
+      }
+    }
+
+    slotMap.set(pane.id, bestSlot);
+    slotMembers[bestSlot].push(pane.id);
+  }
+
+  return slotMap;
+}
+
+export function resolveMultiPaneViewState(
+  walkthrough: Walkthrough | undefined,
+  stepIndex: number,
+  maxVisiblePanes: number,
+  slotOverrides?: ReadonlyMap<number, string>
+): MultiPaneViewState {
+  if (!walkthrough?.panes || walkthrough.panes.length < 2) {
+    return {
+      enabled: false,
+      visibleSlotCount: 1,
+      activeSlot: 0,
+      slotSteps: [],
+      panePills: [],
+    };
+  }
+
+  const uniquePanes = dedupePanes(walkthrough.panes);
+  if (uniquePanes.length < 2) {
+    return {
+      enabled: false,
+      visibleSlotCount: 1,
+      activeSlot: 0,
+      slotSteps: [],
+      panePills: [],
+    };
+  }
+
+  const paneById = new Map<string, { pane: WalkthroughPane; colorIndex: number }>();
+  uniquePanes.forEach((pane, idx) => {
+    paneById.set(pane.id, { pane, colorIndex: idx % 4 });
+  });
+
+  const slotMap = assignPaneSlots(uniquePanes, walkthrough.steps, maxVisiblePanes);
+  const visibleSlotCount = Math.max(
+    1,
+    Math.min(Math.floor(maxVisiblePanes) || 1, uniquePanes.length)
+  );
+
+  const resolvePaneIdForStep = (idx: number): string => {
+    const raw = walkthrough.steps[idx]?.pane;
+    return raw && paneById.has(raw) ? raw : uniquePanes[0].id;
+  };
+
+  const activePaneId = resolvePaneIdForStep(stepIndex);
+  const activeSlot = slotMap.get(activePaneId) ?? 0;
+
+  const slotStepMap = new Map<number, PaneSlotStep>();
+  const activeMeta = paneById.get(activePaneId)!;
+  slotStepMap.set(activeSlot, {
+    slot: activeSlot,
+    paneId: activePaneId,
+    label: activeMeta.pane.label,
+    colorIndex: activeMeta.colorIndex,
+    stepIndex,
+    isActive: true,
+  });
+
+  for (let slot = 0; slot < visibleSlotCount; slot++) {
+    if (slot === activeSlot) {
+      continue;
+    }
+    for (let i = stepIndex - 1; i >= 0; i--) {
+      const pId = resolvePaneIdForStep(i);
+      if (slotMap.get(pId) === slot) {
+        const meta = paneById.get(pId)!;
+        slotStepMap.set(slot, {
+          slot,
+          paneId: pId,
+          label: meta.pane.label,
+          colorIndex: meta.colorIndex,
+          stepIndex: i,
+          isActive: false,
+        });
+        break;
+      }
+    }
+  }
+
+  const findStepIndexForPane = (paneId: string): { last?: number; first?: number } => {
+    let last: number | undefined;
+    for (let i = stepIndex; i >= 0; i--) {
+      if (resolvePaneIdForStep(i) === paneId) {
+        last = i;
+        break;
+      }
+    }
+    let first: number | undefined;
+    for (let i = 0; i < walkthrough.steps.length; i++) {
+      if (resolvePaneIdForStep(i) === paneId) {
+        first = i;
+        break;
+      }
+    }
+    return { last, first };
+  };
+
+  if (slotOverrides && slotOverrides.size > 0) {
+    for (const [slot, overridePaneId] of slotOverrides.entries()) {
+      if (slot < 0 || slot >= visibleSlotCount) {
+        continue;
+      }
+      const meta = paneById.get(overridePaneId);
+      if (!meta || slotMap.get(overridePaneId) !== slot) {
+        continue;
+      }
+      const { last, first } = findStepIndexForPane(overridePaneId);
+      const targetIdx = last ?? first;
+      if (targetIdx === undefined) {
+        continue;
+      }
+      slotStepMap.set(slot, {
+        slot,
+        paneId: overridePaneId,
+        label: meta.pane.label,
+        colorIndex: meta.colorIndex,
+        stepIndex: targetIdx,
+        isActive: overridePaneId === activePaneId && targetIdx === stepIndex,
+      });
+    }
+  }
+
+  const slotSteps = Array.from(slotStepMap.values()).sort((a, b) => a.slot - b.slot);
+  const visiblePaneIds = new Set(slotSteps.map((s) => s.paneId));
+
+  const panePills: PanePillState[] = uniquePanes.map((pane, idx) => {
+    const { last: lastStepIndex, first: firstStepIndex } = findStepIndexForPane(pane.id);
+    const isVisible = visiblePaneIds.has(pane.id);
+    const status: PanePillState['status'] =
+      pane.id === activePaneId ? 'active' : isVisible ? 'visible' : 'hidden';
+
+    return {
+      paneId: pane.id,
+      label: pane.label,
+      colorIndex: idx % 4,
+      slot: slotMap.get(pane.id) ?? 0,
+      status,
+      isVisible,
+      ...(lastStepIndex !== undefined ? { lastStepIndex } : {}),
+      ...(firstStepIndex !== undefined ? { firstStepIndex } : {}),
+    };
+  });
+
+  return {
+    enabled: true,
+    visibleSlotCount,
+    activePaneId,
+    activeSlot,
+    slotSteps,
+    panePills,
+  };
+}
+
+/**
+ * Lightweight regex symbol fallback for legacy languages without an LSP
+ * (VB6/VBA Sub/Function/Property and SQL CREATE PROCEDURE/FUNCTION/VIEW/TRIGGER).
+ */
+export type CalloutHighlightStyle =
+  | 'callout-focus'
+  | 'callout-info'
+  | 'callout-added'
+  | 'callout-warning'
+  | 'callout-contrast';
+
+function getHueFamily(style: string): 'blue' | 'amber' | 'green' | 'purple' | undefined {
+  switch (style) {
+    case 'focus':
+    case 'pane-1':
+      return 'blue';
+    case 'warning':
+    case 'pane-0':
+      return 'amber';
+    case 'added':
+    case 'pane-2':
+      return 'green';
+    case 'info':
+    case 'pane-3':
+      return 'purple';
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Picks a high-contrast editor highlight style for a step callout so it never
+ * blends into its parent step or pane color family.
+ */
+export function resolveCalloutHighlightStyle(
+  calloutStyle: 'focus' | 'info' | 'added' | 'warning' | undefined,
+  parentStepStyle: string
+): CalloutHighlightStyle {
+  const requested = calloutStyle ?? 'warning';
+  const calloutFamily = getHueFamily(requested);
+  const parentFamily = getHueFamily(parentStepStyle);
+  if (calloutFamily && parentFamily && calloutFamily === parentFamily) {
+    return 'callout-contrast';
+  }
+  return `callout-${requested}`;
+}
+
+export function extractFallbackSymbols(filePath: string, lines: string[]): FlatSymbol[] {
+  const lowerPath = filePath.toLowerCase();
+  const extMatch = /\.([a-z0-9]+)$/.exec(lowerPath);
+  const ext = extMatch ? extMatch[1] : '';
+
+  if (ext === 'bas' || ext === 'cls' || ext === 'frm' || ext === 'vb' || ext === 'vbs') {
+    return extractVbSymbols(lines);
+  }
+  if (ext === 'sql' || ext === 'pls' || ext === 'pkb' || ext === 'pks') {
+    return extractSqlSymbols(lines);
+  }
+  return [];
+}
+
+function extractVbSymbols(lines: string[]): FlatSymbol[] {
+  const symbols: FlatSymbol[] = [];
+  const startRegex =
+    /^\s*(?:(?:Public|Private|Friend|Protected)\s+)?(?:Static\s+)?(Sub|Function|Property\s+(?:Get|Let|Set))\s+([A-Za-z_][A-Za-z0-9_]*)\b/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = startRegex.exec(lines[i]);
+    if (!match) {
+      continue;
+    }
+    const kind = match[1].toLowerCase().startsWith('property')
+      ? 'property'
+      : match[1].toLowerCase();
+    const name = match[2];
+    const endRegex = new RegExp(`^\\s*End\\s+${kind}\\b`, 'i');
+
+    let endIdx = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (endRegex.test(lines[j])) {
+        endIdx = j;
+        break;
+      }
+      if (startRegex.test(lines[j])) {
+        endIdx = j - 1;
+        break;
+      }
+    }
+
+    symbols.push({
+      name,
+      qualifiedName: name,
+      startLine: i + 1,
+      endLine: endIdx + 1,
+    });
+    i = endIdx;
+  }
+  return symbols;
+}
+
+function stripSqlQuotes(ident: string): string {
+  return ident.replace(/^[\["`]|[\]"`]$/g, '');
+}
+
+function extractSqlSymbols(lines: string[]): FlatSymbol[] {
+  const symbols: FlatSymbol[] = [];
+  const createRegex =
+    /^\s*CREATE\s+(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:TEMP(?:ORARY)?\s+)?(?:PROCEDURE|PROC|FUNCTION|VIEW|TRIGGER)\s+((?:[\["`]?[A-Za-z_][A-Za-z0-9_$#]*[\]"`]?\.)?[\["`]?[A-Za-z_][A-Za-z0-9_$#]*[\]"`]?)/i;
+  const batchSepRegex = /^\s*(?:GO|\/)\s*(?:--.*)?$/i;
+
+  const starts: Array<{ lineIdx: number; name: string; qualifiedName: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = createRegex.exec(lines[i]);
+    if (!match) {
+      continue;
+    }
+    const rawParts = match[1].split('.').map(stripSqlQuotes);
+    const qualifiedName = rawParts.join('.');
+    const name = rawParts[rawParts.length - 1];
+    starts.push({ lineIdx: i, name, qualifiedName });
+  }
+
+  for (let s = 0; s < starts.length; s++) {
+    const cur = starts[s];
+    const limitIdx = s + 1 < starts.length ? starts[s + 1].lineIdx - 1 : lines.length - 1;
+    let endIdx = limitIdx;
+    for (let j = cur.lineIdx + 1; j <= limitIdx; j++) {
+      if (batchSepRegex.test(lines[j])) {
+        endIdx = j - 1;
+        break;
+      }
+    }
+    while (endIdx > cur.lineIdx && lines[endIdx].trim() === '') {
+      endIdx--;
+    }
+    symbols.push({
+      name: cur.name,
+      qualifiedName: cur.qualifiedName,
+      startLine: cur.lineIdx + 1,
+      endLine: endIdx + 1,
+    });
+  }
+
+  return symbols;
 }
 
 export function sanitizeStepForState(step: WalkthroughStep): Record<string, unknown> {

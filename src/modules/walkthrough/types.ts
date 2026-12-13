@@ -1,6 +1,30 @@
 import { z } from 'zod';
 
-export const stepBadgeSchema = z.enum(['info', 'warning', 'tip', 'breaking', 'new']);
+export const stepBadgeSchema = z.enum([
+  'info',
+  'warning',
+  'tip',
+  'breaking',
+  'new',
+  'concept',
+]);
+
+export const walkthroughStageSchema = z.object({
+  id: z.string().min(1).describe('Stable stage id referenced by step.stageId.'),
+  title: z.string().min(1).describe('Short stage heading.'),
+  summary: z.string().optional().describe('One-line goal of this stage.'),
+});
+
+export const walkthroughPaneSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .describe('Stable project/layer pane id referenced by step.pane (e.g. "vb6", "java", "auth").'),
+  label: z
+    .string()
+    .min(1)
+    .describe('Short display label for this pane (e.g. "VB6 Legacy", "Java New", "Auth").'),
+});
 
 export const stepCalloutSchema = z.object({
   id: z
@@ -51,7 +75,15 @@ export const walkthroughStepSchema = z.object({
   title: z.string().describe('Short step title in execution order.'),
   badge: stepBadgeSchema
     .optional()
-    .describe('Optional typed badge on the card (info, warning, tip, breaking, new).'),
+    .describe('Optional typed badge on the card (info, warning, tip, breaking, new, concept).'),
+  stageId: z
+    .string()
+    .optional()
+    .describe('Optional stage id matching top-level stages[].'),
+  pane: z
+    .string()
+    .optional()
+    .describe('Optional pane id matching top-level panes[] for multi-pane flows.'),
   filePath: z.string().describe('Absolute or workspace-relative file path.'),
   symbol: z
     .string()
@@ -68,7 +100,9 @@ export const walkthroughStepSchema = z.object({
   endLine: z.number().int().min(1).optional().describe('1-based end line.'),
   explanation: z
     .string()
-    .describe('Markdown explanation (use [[callout-id]] to link to step callouts).'),
+    .describe(
+      'Markdown explanation (purpose → why → I/O → hand-off; flag non-obvious inferences/differences; use [[callout-id]] to link callouts).'
+    ),
   callouts: z
     .array(stepCalloutSchema)
     .optional()
@@ -84,6 +118,8 @@ export const walkthroughStepSchema = z.object({
 });
 
 export type StepBadge = z.infer<typeof stepBadgeSchema>;
+export type WalkthroughStage = z.infer<typeof walkthroughStageSchema>;
+export type WalkthroughPane = z.infer<typeof walkthroughPaneSchema>;
 export type StepCalloutInput = z.infer<typeof stepCalloutSchema>;
 export type StepCallout = Omit<StepCalloutInput, 'startLine'> & {
   startLine: number;
@@ -101,6 +137,8 @@ export interface Walkthrough {
   title: string;
   description?: string;
   scenario?: string;
+  stages?: WalkthroughStage[];
+  panes?: WalkthroughPane[];
   steps: WalkthroughStep[];
   createdAt: number;
 }
