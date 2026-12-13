@@ -1,0 +1,163 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildWalkthroughReaderHtml,
+  renderSafeMarkdownToHtml,
+} from '../src/modules/walkthrough/walkthroughReaderHtml.ts';
+
+describe('renderSafeMarkdownToHtml', () => {
+  it('escapes raw HTML and rejects non-http links to prevent XSS', () => {
+    const html = renderSafeMarkdownToHtml(
+      'Check <script>alert(1)</script> and <img src=x onerror=alert(2)> plus [bad](javascript:alert(3)) and [ok](https://example.com/docs).'
+    );
+
+    assert.doesNotMatch(html, /<script>/i);
+    assert.doesNotMatch(html, /<img\b/i);
+    assert.doesNotMatch(html, /href="javascript:/i);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(html, /<a href="https:\/\/example\.com\/docs" rel="noopener noreferrer">ok<\/a>/);
+  });
+
+  it('renders headings, lists, blockquotes, fenced code blocks, and inline callout buttons', () => {
+    const callouts = [
+      { id: 'guard', startLine: 18, endLine: 22, style: 'warning', label: 'Null guard' },
+    ];
+    const md = [
+      '## Summary',
+      'Watch **critical** path at [[guard]] with `foo<T>`.',
+      '',
+      '- First *item*',
+      '- Second item',
+      '',
+      '> Important note',
+      '',
+      '```ts',
+      'const x = a < b && c > d;',
+      '```',
+    ].join('\n');
+
+    const html = renderSafeMarkdownToHtml(md, callouts);
+    assert.match(html, /<h4>Summary<\/h4>/);
+    assert.match(html, /<strong>critical<\/strong>/);
+    assert.match(html, /<code>foo&lt;T&gt;<\/code>/);
+    assert.match(
+      html,
+      /<button type="button" class="inline-callout-link callout-warning" data-action="focusCallout" data-index="0">Null guard <span class="muted">\(L18–22\)<\/span><\/button>/
+    );
+    assert.match(html, /<ul>\n<li>First <em>item<\/em><\/li>\n<li>Second item<\/li>\n<\/ul>/);
+    assert.match(html, /<blockquote>Important note<\/blockquote>/);
+    assert.match(html, /<pre><code>const x = a &lt; b &amp;&amp; c &gt; d;<\/code><\/pre>/);
+  });
+});
+
+describe('buildWalkthroughReaderHtml', () => {
+  const sampleWalkthrough = {
+    id: 'wt-1',
+    title: 'Invoice Migration <VB6 -> Java>',
+    scenario: 'Tax-exempt order',
+    createdAt: 1700000000000,
+    steps: [
+      {
+        title: 'Validate input',
+        badge: 'warning',
+        filePath: 'src/orders/validator.ts',
+        startLine: 12,
+        endLine: 28,
+        explanation: 'Checks totals and [[round-rule]].',
+        callouts: [
+          {
+            id: 'round-rule',
+            startLine: 20,
+            endLine: 23,
+            style: 'warning',
+            label: 'Banker rounding',
+            note: 'Matches legacy **VB6** `Round()`.',
+          },
+        ],
+        calls: ['TaxService.compute', 'saveOrder'],
+        variables: [
+          { name: 'taxRate', value: '0', previousValue: '0.19', note: 'Exempt customer' },
+          {
+            name: 'payload',
+            value: '{\n  "id": "inv-42",\n  "lines": [{"sku": "A1", "qty": 3}]\n}',
+            note: 'Request JSON',
+          },
+        ],
+        diff: { gitRef: 'HEAD', summary: 'Extracted tax exemption rule.' },
+      },
+      {
+        title: 'Persist invoice',
+        filePath: 'src/orders/repo.ts',
+        startLine: 50,
+        explanation: 'Saves to DB.',
+      },
+    ],
+  };
+
+  it('renders strict CSP with nonce, zero inline style/onclick attributes, and full step metadata', () => {
+    const html = buildWalkthroughReaderHtml({
+      nonce: 'test-nonce-123',
+      walkthrough: sampleWalkthrough,
+      stepIndex: 0,
+      isStale: true,
+      activeCalloutIndex: 0,
+    });
+
+    assert.match(
+      html,
+      /content="default-src 'none'; style-src 'nonce-test-nonce-123'; script-src 'nonce-test-nonce-123';"/
+    );
+    assert.doesNotMatch(html, /\sstyle="/);
+    assert.doesNotMatch(html, /\sonclick="/i);
+
+    // Step 1/2 toolbar state: prev disabled, next enabled, diff visible, no duplicated view/title controls
+    assert.match(html, /Step 1\/2/);
+    assert.match(html, /Invoice Migration &lt;VB6 -&gt; Java&gt;/);
+    assert.match(html, /validator\.ts · L12–28/);
+    assert.match(html, /data-action="prev" disabled/);
+    assert.match(html, /data-action="next" title=/);
+    assert.match(html, /data-action="showDiff"/);
+    assert.ok(
+      html.indexOf('data-action="showDiff"') < html.indexOf('data-action="prev"') &&
+        html.indexOf('data-action="prev"') < html.indexOf('data-action="next"'),
+      'Expected Diff before Prev and Next at the right end of toolbar'
+    );
+    assert.doesNotMatch(html, /data-action="toggleInlineValues"/);
+    assert.doesNotMatch(html, /data-action="switchDisplay"/);
+
+    // Stale banner, badge, expanded callout detail, calls, variables, change summary
+    assert.match(html, /File modified since this walkthrough was created/);
+    assert.match(html, /class="badge badge-warning">WARNING<\/span>/);
+    assert.match(html, /class="callout-detail callout-warning"/);
+    assert.match(html, /Matches legacy <strong>VB6<\/strong> <code>Round\(\)<\/code>\./);
+    assert.match(html, /data-action="dismissCallout"/);
+    assert.match(html, /data-action="navigateCall" data-target="TaxService\.compute"/);
+    assert.match(html, /data-action="inspectVariable" data-index="1">View<\/button>/);
+    assert.match(html, /Extracted tax exemption rule\./);
+  });
+
+  it('disables Next on final step and omits Diff when absent', () => {
+    const html = buildWalkthroughReaderHtml({
+      nonce: 'n2',
+      walkthrough: sampleWalkthrough,
+      stepIndex: 1,
+      isStale: false,
+    });
+
+    assert.match(html, /Step 2\/2/);
+    assert.match(html, /data-action="prev" title=/);
+    assert.match(html, /data-action="next" disabled/);
+    assert.doesNotMatch(html, /data-action="showDiff"/);
+  });
+
+  it('renders a clean empty state when no walkthrough is active', () => {
+    const html = buildWalkthroughReaderHtml({
+      nonce: 'n3',
+      walkthrough: undefined,
+      stepIndex: 0,
+      isStale: false,
+    });
+
+    assert.match(html, /No active walkthrough/);
+  });
+});

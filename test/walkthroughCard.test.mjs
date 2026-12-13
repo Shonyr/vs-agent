@@ -129,6 +129,7 @@ describe('walkthroughCard helpers', () => {
     assert.match(md, /<b>NEW<\/b>/);
     assert.match(md, /New fallback branch `L40–52`/);
     assert.match(md, /Handles \*\*missing\*\* git refs cleanly\./);
+    assert.match(md, /\$\(arrow-down\) Back to step:/);
     assert.match(md, /command:vsAgent\.walkthrough\.focusStepCard/);
   });
 });
