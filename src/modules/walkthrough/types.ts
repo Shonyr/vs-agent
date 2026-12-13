@@ -56,7 +56,9 @@ export const walkthroughStepSchema = z.object({
   symbol: z
     .string()
     .optional()
-    .describe('Symbol name (e.g. "Class.method" or "fn") to resolve exact lines via LSP.'),
+    .describe(
+      'Compact function/method symbol (e.g. "Class.method" or "fn") to resolve lines via LSP; avoid whole classes or huge functions.'
+    ),
   startLine: z
     .number()
     .int()

@@ -34,6 +34,7 @@ import {
   validateStepLocation,
   type StepLocationInfo,
 } from './walkthroughHelpers.js';
+import { WALKTHROUGH_READER_VIEW_ID } from './walkthroughReaderView.js';
 import { WalkthroughStore } from './walkthroughStore.js';
 import {
   HistoryTreeItem,
@@ -252,6 +253,10 @@ export class WalkthroughModule implements VsAgentModule {
       vscode.window.registerTreeDataProvider('vsAgent.walkthroughHistory', historyProvider),
       vscode.window.registerTreeDataProvider('vsAgent.walkthroughSteps', stepsProvider),
       vscode.window.registerTreeDataProvider('vsAgent.walkthroughVariables', varsProvider),
+      vscode.window.registerWebviewViewProvider(
+        WALKTHROUGH_READER_VIEW_ID,
+        this.ui.getReaderViewProvider()
+      ),
       vscode.workspace.onDidSaveTextDocument(() => {
         historyProvider.refresh();
       }),
@@ -297,6 +302,12 @@ export class WalkthroughModule implements VsAgentModule {
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.toggleInlineValues', () => {
         this.store.toggleInlineValues();
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.switchToPanel', async () => {
+        await this.ui?.setCardDisplay('panel');
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.switchToInline', async () => {
+        await this.ui?.setCardDisplay('inline');
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.close', () => {
         this.store.closeActive();
@@ -346,7 +357,9 @@ export class WalkthroughModule implements VsAgentModule {
         steps: z
           .array(walkthroughStepSchema)
           .min(1)
-          .describe('Ordered steps following execution/implementation order.'),
+          .describe(
+            'Ordered, focused steps (~5-30 lines each; split long functions) in execution/implementation order.'
+          ),
         startAtStep: z
           .number()
           .int()

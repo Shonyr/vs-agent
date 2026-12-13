@@ -16,6 +16,8 @@ import {
   TRUSTED_WALKTHROUGH_COMMANDS,
 } from './walkthroughCard.js';
 import { findSymbolRange } from './walkthroughHelpers.js';
+import type { WalkthroughCardDisplay } from './walkthroughReaderHtml.js';
+import { WalkthroughReaderViewProvider } from './walkthroughReaderView.js';
 import {
   WalkthroughStore,
   type WalkthroughHistorySummary,
@@ -243,6 +245,7 @@ export class WalkthroughVariablesProvider implements vscode.TreeDataProvider<vsc
 export class WalkthroughUI implements vscode.Disposable {
   private readonly commentController: vscode.CommentController;
   private readonly calloutCommentController: vscode.CommentController;
+  private readonly readerView: WalkthroughReaderViewProvider;
   private activeThread: vscode.CommentThread | undefined;
   private activeCalloutThread: vscode.CommentThread | undefined;
   private readonly inlineVarDecoration: vscode.TextEditorDecorationType;
@@ -250,6 +253,9 @@ export class WalkthroughUI implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private activeStepUri: vscode.Uri | undefined;
   private activeStepRange: vscode.Range | undefined;
+  private activeCalloutIndex: number | undefined;
+  private lastStepKey: string | undefined;
+  private cardDisplay: WalkthroughCardDisplay;
   private renderSeq = 0;
 
   constructor(
@@ -257,6 +263,9 @@ export class WalkthroughUI implements vscode.Disposable {
     private readonly highlights: HighlightManager,
     private readonly diffService: DiffService
   ) {
+    this.cardDisplay = this.readCardDisplaySetting();
+    void this.syncCardDisplayContext();
+
     this.commentController = vscode.comments.createCommentController(
       'vs-agent-walkthrough',
       'VS Agent Walkthrough'
@@ -265,6 +274,22 @@ export class WalkthroughUI implements vscode.Disposable {
       'vs-agent-walkthrough-callout',
       'VS Agent Callout'
     );
+
+    this.readerView = new WalkthroughReaderViewProvider({
+      onNext: () => {
+        this.store.nextStep();
+      },
+      onPrevious: () => {
+        this.store.previousStep();
+      },
+      onShowDiff: () => this.openCurrentStepDiff(),
+      onFocusStep: () => this.focusStepCard(),
+      onFocusCallout: (index) => this.focusCallout(index),
+      onDismissCallout: () => this.dismissCalloutCard(),
+      onNavigateCall: (target) => this.navigateToCall(target),
+      onInspectVariable: (index) => this.inspectVariable(index),
+      onCopyVariable: (index) => this.copyVariable(index),
+    });
 
     this.inlineVarDecoration = vscode.window.createTextEditorDecorationType({
       after: {
@@ -285,16 +310,90 @@ export class WalkthroughUI implements vscode.Disposable {
     this.disposables.push(
       this.commentController,
       this.calloutCommentController,
+      this.readerView,
       this.inlineVarDecoration,
       this.statusBarItem,
       hoverProvider,
       vscode.window.onDidChangeVisibleTextEditors(() => {
         this.applyInlineVariableDecorations(this.store.getSnapshot());
       }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('vsAgent.walkthrough.cardDisplay')) {
+          const next = this.readCardDisplaySetting();
+          if (next !== this.cardDisplay) {
+            this.cardDisplay = next;
+            void (async () => {
+              await this.syncCardDisplayContext();
+              const snap = this.store.getSnapshot(next !== 'inline');
+              if (snap.walkthrough) {
+                await this.renderSnapshot(snap);
+              }
+            })();
+          }
+        }
+      }),
       this.store.onDidChange((snap) => {
         void this.renderSnapshot(snap);
       })
     );
+  }
+
+  public getReaderViewProvider(): WalkthroughReaderViewProvider {
+    return this.readerView;
+  }
+
+  public async setCardDisplay(mode: 'inline' | 'panel'): Promise<void> {
+    this.cardDisplay = mode;
+    await this.syncCardDisplayContext();
+
+    const config = vscode.workspace.getConfiguration('vsAgent');
+    const inspected = config.inspect<string>('walkthrough.cardDisplay');
+    const target =
+      inspected?.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+    try {
+      await config.update('walkthrough.cardDisplay', mode, target);
+    } catch {
+      // Ignore configuration write failures; keep runtime mode active
+    }
+
+    const snap = this.store.getSnapshot(mode === 'panel');
+    if (snap.walkthrough) {
+      await this.renderSnapshot(snap);
+      if (mode === 'inline') {
+        await this.focusStepCard();
+      }
+    } else {
+      this.syncReaderView(snap);
+    }
+  }
+
+  private readCardDisplaySetting(): WalkthroughCardDisplay {
+    const raw = vscode.workspace
+      .getConfiguration('vsAgent')
+      .get<string>('walkthrough.cardDisplay', 'inline');
+    if (raw === 'panel' || raw === 'both' || raw === 'inline') {
+      return raw;
+    }
+    return 'inline';
+  }
+
+  private async syncCardDisplayContext(): Promise<void> {
+    await vscode.commands.executeCommand(
+      'setContext',
+      'vsAgent.walkthrough.cardDisplay',
+      this.cardDisplay
+    );
+  }
+
+  private syncReaderView(snap: WalkthroughStateSnapshot): void {
+    this.readerView.update({
+      walkthrough: snap.walkthrough,
+      stepIndex: snap.currentStepIndex,
+      isStale: snap.walkthrough ? this.store.isStepStale(snap.currentStepIndex) : false,
+      activeCalloutIndex: this.activeCalloutIndex,
+    });
   }
 
   public async renderSnapshot(snap: WalkthroughStateSnapshot): Promise<void> {
@@ -316,6 +415,12 @@ export class WalkthroughUI implements vscode.Disposable {
         return;
       }
 
+      const stepKey = `${snap.walkthrough.id}:${snap.currentStepIndex}`;
+      if (stepKey !== this.lastStepKey) {
+        this.lastStepKey = stepKey;
+        this.activeCalloutIndex = undefined;
+      }
+
       this.activeStepUri = uri;
       const range = toLineRange(doc, step.startLine, step.endLine);
       this.activeStepRange = range;
@@ -328,10 +433,17 @@ export class WalkthroughUI implements vscode.Disposable {
         if (seq !== this.renderSeq) {
           return;
         }
-        editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+        const revealEndLine =
+          range.end.line - range.start.line > 20
+            ? Math.min(range.end.line, range.start.line + 12)
+            : range.end.line;
+        editor.revealRange(
+          new vscode.Range(range.start.line, 0, revealEndLine, 0),
+          vscode.TextEditorRevealType.InCenter
+        );
       }
 
-      this.dismissCalloutCard();
+      this.dismissCalloutCardInternal();
       this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
 
       this.highlights.setHighlight({
@@ -360,7 +472,24 @@ export class WalkthroughUI implements vscode.Disposable {
         });
       }
 
-      this.renderCommentThread(uri, range, snap);
+      if (this.cardDisplay === 'inline' || this.cardDisplay === 'both') {
+        this.renderCommentThread(uri, range, snap);
+      } else if (this.activeThread) {
+        this.activeThread.dispose();
+        this.activeThread = undefined;
+      }
+
+      this.syncReaderView(snap);
+      if ((this.cardDisplay === 'panel' || this.cardDisplay === 'both') && snap.shouldReveal) {
+        const movedFocus = await this.readerView.reveal(true);
+        if (movedFocus && seq === this.renderSeq) {
+          await vscode.window.showTextDocument(doc, {
+            preview: false,
+            preserveFocus: false,
+          });
+        }
+      }
+
       this.applyInlineVariableDecorations(snap);
 
       this.statusBarItem.text = `$(compass) ${snap.walkthrough.title} (${stepNumber}/${total})`;
@@ -433,7 +562,14 @@ export class WalkthroughUI implements vscode.Disposable {
       const calloutRange = toLineRange(doc, callout.startLine, callout.endLine);
       editor.revealRange(calloutRange, vscode.TextEditorRevealType.InCenter);
 
-      this.dismissCalloutCard();
+      this.activeCalloutIndex = index;
+      this.syncReaderView(snap);
+
+      this.dismissCalloutCardInternal();
+
+      if (this.cardDisplay === 'panel') {
+        return;
+      }
 
       const md = new vscode.MarkdownString(
         buildCalloutCardMarkdown(callout, snap.currentStep.title)
@@ -497,6 +633,14 @@ export class WalkthroughUI implements vscode.Disposable {
   }
 
   public dismissCalloutCard(): void {
+    this.dismissCalloutCardInternal();
+    if (this.activeCalloutIndex !== undefined) {
+      this.activeCalloutIndex = undefined;
+      this.syncReaderView(this.store.getSnapshot());
+    }
+  }
+
+  private dismissCalloutCardInternal(): void {
     if (this.activeCalloutThread) {
       this.activeCalloutThread.dispose();
       this.activeCalloutThread = undefined;
@@ -784,7 +928,9 @@ export class WalkthroughUI implements vscode.Disposable {
       this.activeThread.dispose();
       this.activeThread = undefined;
     }
-    this.dismissCalloutCard();
+    this.dismissCalloutCardInternal();
+    this.activeCalloutIndex = undefined;
+    this.lastStepKey = undefined;
     this.activeStepUri = undefined;
     this.activeStepRange = undefined;
     this.highlights.removeHighlight(WALKTHROUGH_HIGHLIGHT_ID);
@@ -792,6 +938,7 @@ export class WalkthroughUI implements vscode.Disposable {
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(this.inlineVarDecoration, []);
     }
+    this.syncReaderView(this.store.getSnapshot());
     this.statusBarItem.hide();
   }
 

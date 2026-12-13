@@ -1,8 +1,9 @@
 export const VS_AGENT_INSTRUCTIONS = [
   'VS Agent connects you directly to the user\'s active VS Code window.',
   '- When asked to explain a flow, review recent changes, or trace an example scenario, prefer `walkthrough_create` to guide the user step by step in execution/implementation order instead of listing file paths in chat.',
-  '- Prefer setting `symbol` (e.g. `"ClassName.method"` or `"fnName"`) on walkthrough steps covering a function, method, or class so VS Code resolves exact lines via LSP without re-reading files.',
-  '- For long steps with critical sub-blocks, attach `callouts` (referenced in `explanation` via `[[id]]`) and optional `badge` (`info`, `warning`, `tip`, `breaking`, `new`) so the reader can jump directly to key spots.',
+  '- Prefer multiple short, focused steps (~5–30 lines / one logical block per step) over a few large steps. Split long functions into sequential steps with `startLine`/`endLine`, and never bind a single step to an entire class or multiple functions.',
+  '- Use `symbol` (e.g. `"ClassName.method"` or `"fnName"`) for compact functions/methods so VS Code resolves exact lines via LSP without re-reading files.',
+  '- When a step still covers a dense block with critical sub-spots, attach `callouts` (referenced in `explanation` via `[[id]]`) and optional `badge` (`info`, `warning`, `tip`, `breaking`, `new`) so the reader can jump directly to key spots.',
   '- Include `variables` (with `previousValue` and `note` when data transforms) whenever tracing an example scenario.',
   '- When explaining changes you made, add `diff` ONLY to steps whose lines changed; context-only steps get no `diff`.',
   '- Choose `gitRef` by state: `HEAD` if your changes are uncommitted; the base branch (e.g. `main`) or the commit before your work if they are already committed. New files need nothing special — they are detected automatically.',
