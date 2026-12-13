@@ -5,6 +5,8 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
+import { extractFallbackSymbols } from '../modules/walkthrough/walkthroughHelpers.js';
+
 const execFileAsync = promisify(execFile);
 
 export function getPrimaryWorkspaceRoot(): string | undefined {
@@ -275,7 +277,8 @@ function collectDocumentSymbols(
 
 /**
  * Queries VS Code's warm DocumentSymbolProvider (LSP) for a file and returns a flat list
- * of 1-based symbol ranges. Returns an empty array if no LSP is available.
+ * of 1-based symbol ranges. Falls back to lightweight regex extraction for legacy
+ * languages without an LSP (VB6/VBA and SQL).
  */
 export async function getDocumentFlatSymbols(uri: vscode.Uri): Promise<DocumentFlatSymbol[]> {
   try {
@@ -283,30 +286,31 @@ export async function getDocumentFlatSymbols(uri: vscode.Uri): Promise<DocumentF
     const raw = await vscode.commands.executeCommand<
       (vscode.DocumentSymbol | vscode.SymbolInformation)[] | undefined
     >('vscode.executeDocumentSymbolProvider', uri);
-    if (!Array.isArray(raw) || raw.length === 0) {
-      return [];
-    }
-
-    const out: DocumentFlatSymbol[] = [];
-    if (isDocumentSymbol(raw[0])) {
-      collectDocumentSymbols(raw as vscode.DocumentSymbol[], '', out);
-    } else {
-      for (const info of raw as vscode.SymbolInformation[]) {
-        const qualifiedName = info.containerName
-          ? `${info.containerName}.${info.name}`
-          : info.name;
-        out.push({
-          name: info.name,
-          qualifiedName,
-          startLine: info.location.range.start.line + 1,
-          endLine: info.location.range.end.line + 1,
-        });
+    if (Array.isArray(raw) && raw.length > 0) {
+      const out: DocumentFlatSymbol[] = [];
+      if (isDocumentSymbol(raw[0])) {
+        collectDocumentSymbols(raw as vscode.DocumentSymbol[], '', out);
+      } else {
+        for (const info of raw as vscode.SymbolInformation[]) {
+          const qualifiedName = info.containerName
+            ? `${info.containerName}.${info.name}`
+            : info.name;
+          out.push({
+            name: info.name,
+            qualifiedName,
+            startLine: info.location.range.start.line + 1,
+            endLine: info.location.range.end.line + 1,
+          });
+        }
       }
+      return out;
     }
-    return out;
   } catch {
-    return [];
+    // Fall through to legacy regex fallback
   }
+
+  const lines = getFileLines(uri);
+  return lines ? extractFallbackSymbols(uri.fsPath, lines) : [];
 }
 
 /**

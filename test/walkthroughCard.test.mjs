@@ -20,6 +20,10 @@ describe('walkthroughCard helpers', () => {
     assert.match(html, /\$\(flame\)/);
     assert.match(html, /<b>BREAKING<\/b>/);
     assert.match(html, /background-color:rgba\(/);
+
+    const concept = renderBadgeHtml('concept');
+    assert.match(concept, /\$\(book\)/);
+    assert.match(concept, /<b>CONCEPT<\/b>/);
   });
 
   it('expands [[callout-id]], [[label]], and [[index]] references into clickable focus links', () => {
@@ -131,5 +135,40 @@ describe('walkthroughCard helpers', () => {
     assert.match(md, /Handles \*\*missing\*\* git refs cleanly\./);
     assert.match(md, /\$\(arrow-down\) Back to step:/);
     assert.match(md, /command:vsAgent\.walkthrough\.focusStepCard/);
+
+    const contrastMd = buildCalloutCardMarkdown(
+      { startLine: 40, style: 'focus', label: 'Hub selection' },
+      'Assign slots',
+      'callout-contrast'
+    );
+    assert.match(contrastMd, /#f43f5e/);
+    assert.match(contrastMd, /<b>KEY SPOT<\/b>/);
+  });
+
+  it('renders stage header, active pane badge, and illustrative variable note', () => {
+    const md = buildStepCardMarkdown({
+      step: {
+        title: 'Tax parity check',
+        badge: 'concept',
+        filePath: 'java/TaxService.java',
+        startLine: 10,
+        explanation: 'Compares rounding semantics.',
+        variables: [{ name: 'rate', value: '0.19' }],
+      },
+      isStale: false,
+      stage: {
+        title: 'Tax Engine',
+        summary: 'Maps VB6 tax flags to Java enums.',
+        stageNumber: 2,
+        totalStages: 3,
+        isFirstStepOfStage: true,
+      },
+      activePane: { label: 'Java New', colorIndex: 1 },
+    });
+
+    assert.match(md, /> \*\*Stage 2\/3: Tax Engine\*\* — Maps VB6 tax flags to Java enums\./);
+    assert.match(md, /<b>Java New<\/b>/);
+    assert.match(md, /<b>CONCEPT<\/b>/);
+    assert.match(md, /\*\*Live Example Data\*\* \*\(illustrative\)\*:/);
   });
 });

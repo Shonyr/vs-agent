@@ -1,7 +1,24 @@
 import * as vscode from 'vscode';
 import { sanitizeCommentThreadLabel } from './textUtils.js';
 
-export type HighlightStyle = 'focus' | 'info' | 'added' | 'warning';
+export type HighlightStyle =
+  | 'focus'
+  | 'info'
+  | 'added'
+  | 'warning'
+  | 'pane-0'
+  | 'pane-1'
+  | 'pane-2'
+  | 'pane-3'
+  | 'pane-0-passive'
+  | 'pane-1-passive'
+  | 'pane-2-passive'
+  | 'pane-3-passive'
+  | 'callout-focus'
+  | 'callout-info'
+  | 'callout-added'
+  | 'callout-warning'
+  | 'callout-contrast';
 export type HighlightSource = 'editor' | 'walkthrough';
 
 export interface HighlightEntry {
@@ -34,7 +51,7 @@ export class HighlightManager implements vscode.Disposable {
     this.decorationTypes = {
       focus: vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
-        backgroundColor: 'rgba(88, 166, 255, 0.16)',
+        backgroundColor: 'rgba(88, 166, 255, 0.11)',
         borderWidth: '0 0 0 3px',
         borderStyle: 'solid',
         borderColor: 'rgba(88, 166, 255, 0.9)',
@@ -67,6 +84,123 @@ export class HighlightManager implements vscode.Disposable {
         borderColor: 'rgba(210, 153, 34, 0.9)',
         overviewRulerColor: 'rgba(210, 153, 34, 0.9)',
         overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-0': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(217, 155, 38, 0.10)',
+        borderWidth: '0 0 0 3px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(217, 155, 38, 0.92)',
+        overviewRulerColor: 'rgba(217, 155, 38, 0.92)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-1': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(88, 166, 255, 0.10)',
+        borderWidth: '0 0 0 3px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(88, 166, 255, 0.92)',
+        overviewRulerColor: 'rgba(88, 166, 255, 0.92)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-2': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(63, 185, 80, 0.10)',
+        borderWidth: '0 0 0 3px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(63, 185, 80, 0.92)',
+        overviewRulerColor: 'rgba(63, 185, 80, 0.92)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-3': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(163, 113, 247, 0.10)',
+        borderWidth: '0 0 0 3px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(163, 113, 247, 0.92)',
+        overviewRulerColor: 'rgba(163, 113, 247, 0.92)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-0-passive': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(217, 155, 38, 0.05)',
+        borderWidth: '0 0 0 2px',
+        borderStyle: 'dashed',
+        borderColor: 'rgba(217, 155, 38, 0.45)',
+        overviewRulerColor: 'rgba(217, 155, 38, 0.45)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-1-passive': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(88, 166, 255, 0.05)',
+        borderWidth: '0 0 0 2px',
+        borderStyle: 'dashed',
+        borderColor: 'rgba(88, 166, 255, 0.45)',
+        overviewRulerColor: 'rgba(88, 166, 255, 0.45)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-2-passive': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(63, 185, 80, 0.05)',
+        borderWidth: '0 0 0 2px',
+        borderStyle: 'dashed',
+        borderColor: 'rgba(63, 185, 80, 0.45)',
+        overviewRulerColor: 'rgba(63, 185, 80, 0.45)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'pane-3-passive': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(163, 113, 247, 0.05)',
+        borderWidth: '0 0 0 2px',
+        borderStyle: 'dashed',
+        borderColor: 'rgba(163, 113, 247, 0.45)',
+        overviewRulerColor: 'rgba(163, 113, 247, 0.45)',
+        overviewRulerLane: vscode.OverviewRulerLane.Center,
+      }),
+      'callout-focus': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(56, 189, 248, 0.22)',
+        borderWidth: '0 0 0 4px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(56, 189, 248, 0.95)',
+        overviewRulerColor: 'rgba(56, 189, 248, 0.95)',
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
+      }),
+      'callout-info': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(168, 85, 247, 0.22)',
+        borderWidth: '0 0 0 4px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(168, 85, 247, 0.95)',
+        overviewRulerColor: 'rgba(168, 85, 247, 0.95)',
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
+      }),
+      'callout-added': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(34, 197, 94, 0.22)',
+        borderWidth: '0 0 0 4px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(34, 197, 94, 0.95)',
+        overviewRulerColor: 'rgba(34, 197, 94, 0.95)',
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
+      }),
+      'callout-warning': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(234, 179, 8, 0.22)',
+        borderWidth: '0 0 0 4px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(234, 179, 8, 0.95)',
+        overviewRulerColor: 'rgba(234, 179, 8, 0.95)',
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
+      }),
+      'callout-contrast': vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: 'rgba(244, 63, 94, 0.22)',
+        borderWidth: '0 0 0 4px',
+        borderStyle: 'solid',
+        borderColor: 'rgba(244, 63, 94, 0.95)',
+        overviewRulerColor: 'rgba(244, 63, 94, 0.95)',
+        overviewRulerLane: vscode.OverviewRulerLane.Right,
       }),
     };
 
@@ -235,6 +369,19 @@ export class HighlightManager implements vscode.Disposable {
       info: [],
       added: [],
       warning: [],
+      'pane-0': [],
+      'pane-1': [],
+      'pane-2': [],
+      'pane-3': [],
+      'pane-0-passive': [],
+      'pane-1-passive': [],
+      'pane-2-passive': [],
+      'pane-3-passive': [],
+      'callout-focus': [],
+      'callout-info': [],
+      'callout-added': [],
+      'callout-warning': [],
+      'callout-contrast': [],
     };
 
     for (const entry of this.entries.values()) {

@@ -1,21 +1,27 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { DiffService } from '../../core/diffService.js';
-import { HighlightManager } from '../../core/highlightManager.js';
+import { HighlightManager, type HighlightStyle } from '../../core/highlightManager.js';
 import { sanitizeCommentThreadLabel } from '../../core/textUtils.js';
 import {
   getDocumentFlatSymbols,
   resolveWorkspacePath,
   toLineRange,
 } from '../../core/workspaceUtils.js';
-import type { VariableTrace, WalkthroughStep } from './types.js';
+import type { VariableTrace, WalkthroughStage, WalkthroughStep } from './types.js';
 import {
   buildCalloutCardMarkdown,
   buildStepCardMarkdown,
   detectVirtualExtension,
   TRUSTED_WALKTHROUGH_COMMANDS,
 } from './walkthroughCard.js';
-import { findSymbolRange } from './walkthroughHelpers.js';
+import {
+  findSymbolRange,
+  resolveCalloutHighlightStyle,
+  resolveMultiPaneViewState,
+  resolveStageContext,
+  type MultiPaneViewState,
+} from './walkthroughHelpers.js';
 import type { WalkthroughCardDisplay } from './walkthroughReaderHtml.js';
 import { WalkthroughReaderViewProvider } from './walkthroughReaderView.js';
 import {
@@ -26,6 +32,7 @@ import {
 
 const WALKTHROUGH_HIGHLIGHT_ID = 'walkthrough:active-step';
 const CALLOUT_HIGHLIGHT_PREFIX = 'walkthrough:callout:';
+const PASSIVE_PANE_HIGHLIGHT_PREFIX = 'walkthrough:pane:';
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -117,20 +124,49 @@ export class WalkthroughHistoryProvider implements vscode.TreeDataProvider<Histo
   }
 }
 
+class StageTreeItem extends vscode.TreeItem {
+  constructor(
+    public readonly stage: WalkthroughStage,
+    public readonly stageNumber: number,
+    public readonly stepIndices: number[],
+    public readonly hasCurrentStep: boolean
+  ) {
+    super(
+      `${stageNumber}. ${stage.title}`,
+      vscode.TreeItemCollapsibleState.Expanded
+    );
+    const stepWord = stepIndices.length === 1 ? 'step' : 'steps';
+    this.description = `${stepIndices.length} ${stepWord}`;
+    this.iconPath = new vscode.ThemeIcon(
+      hasCurrentStep ? 'layers-active' : 'layers',
+      hasCurrentStep ? new vscode.ThemeColor('charts.blue') : undefined
+    );
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown(`**Stage ${stageNumber}: ${stage.title}**`);
+    if (stage.summary) {
+      md.appendMarkdown(`\n\n${stage.summary}`);
+    }
+    this.tooltip = md;
+  }
+}
+
 class StepTreeItem extends vscode.TreeItem {
   constructor(
     public readonly step: WalkthroughStep,
     public readonly index: number,
     public readonly isCurrent: boolean,
-    public readonly isStale: boolean
+    public readonly isStale: boolean,
+    paneLabel?: string
   ) {
     super(`${index + 1}. ${step.title}`, vscode.TreeItemCollapsibleState.None);
-    this.description = `${path.basename(step.filePath)}:${step.startLine}`;
+    const loc = `${path.basename(step.filePath)}:${step.startLine}`;
+    this.description = paneLabel ? `[${paneLabel}] ${loc}` : loc;
     const staleNotice = isStale
       ? '\n\n$(warning) *File modified since walkthrough creation*'
       : '';
+    const paneNotice = paneLabel ? ` · **${paneLabel}**` : '';
     const md = new vscode.MarkdownString(
-      `**${step.title}**\n\n\`${step.filePath}:${step.startLine}\`${staleNotice}\n\n${step.explanation}`
+      `**${step.title}**${paneNotice}\n\n\`${step.filePath}:${step.startLine}\`${staleNotice}\n\n${step.explanation}`
     );
     md.supportThemeIcons = true;
     this.tooltip = md;
@@ -179,7 +215,9 @@ class VariableTreeItem extends vscode.TreeItem {
   }
 }
 
-export class WalkthroughStepsProvider implements vscode.TreeDataProvider<StepTreeItem> {
+export class WalkthroughStepsProvider
+  implements vscode.TreeDataProvider<StageTreeItem | StepTreeItem>
+{
   private readonly emitter = new vscode.EventEmitter<void>();
   public readonly onDidChangeTreeData = this.emitter.event;
 
@@ -187,24 +225,79 @@ export class WalkthroughStepsProvider implements vscode.TreeDataProvider<StepTre
     store.onDidChange(() => this.emitter.fire());
   }
 
-  public getTreeItem(element: StepTreeItem): vscode.TreeItem {
+  public getTreeItem(element: StageTreeItem | StepTreeItem): vscode.TreeItem {
     return element;
   }
 
-  public getChildren(): StepTreeItem[] {
+  public getChildren(element?: StageTreeItem | StepTreeItem): (StageTreeItem | StepTreeItem)[] {
     const snap = this.store.getSnapshot();
-    if (!snap.walkthrough) {
+    const wt = snap.walkthrough;
+    if (!wt) {
       return [];
     }
-    return snap.walkthrough.steps.map(
-      (step, idx) =>
-        new StepTreeItem(
-          step,
-          idx,
-          idx === snap.currentStepIndex,
-          this.store.isStepStale(idx)
-        )
-    );
+
+    const paneLabelById = new Map<string, string>();
+    for (const p of wt.panes ?? []) {
+      paneLabelById.set(p.id, p.label);
+    }
+
+    const makeStepItem = (idx: number): StepTreeItem => {
+      const step = wt.steps[idx];
+      const paneLabel = step.pane ? paneLabelById.get(step.pane) : undefined;
+      return new StepTreeItem(
+        step,
+        idx,
+        idx === snap.currentStepIndex,
+        this.store.isStepStale(idx),
+        paneLabel
+      );
+    };
+
+    if (element instanceof StageTreeItem) {
+      return element.stepIndices.map(makeStepItem);
+    }
+    if (element instanceof StepTreeItem) {
+      return [];
+    }
+
+    if (!wt.stages || wt.stages.length === 0) {
+      return wt.steps.map((_, idx) => makeStepItem(idx));
+    }
+
+    const items: (StageTreeItem | StepTreeItem)[] = [];
+    const grouped = new Map<string, number[]>();
+    for (const s of wt.stages) {
+      grouped.set(s.id, []);
+    }
+    const unstaged: number[] = [];
+
+    wt.steps.forEach((step, idx) => {
+      if (step.stageId && grouped.has(step.stageId)) {
+        grouped.get(step.stageId)!.push(idx);
+      } else {
+        unstaged.push(idx);
+      }
+    });
+
+    wt.stages.forEach((stage, stageIdx) => {
+      const indices = grouped.get(stage.id) ?? [];
+      if (indices.length > 0) {
+        items.push(
+          new StageTreeItem(
+            stage,
+            stageIdx + 1,
+            indices,
+            indices.includes(snap.currentStepIndex)
+          )
+        );
+      }
+    });
+
+    for (const idx of unstaged) {
+      items.push(makeStepItem(idx));
+    }
+
+    return items;
   }
 }
 
@@ -253,9 +346,14 @@ export class WalkthroughUI implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private activeStepUri: vscode.Uri | undefined;
   private activeStepRange: vscode.Range | undefined;
+  private activeStepStyle: HighlightStyle = 'focus';
+  private activeViewColumn: vscode.ViewColumn | undefined;
   private activeCalloutIndex: number | undefined;
   private lastStepKey: string | undefined;
+  private lastMultiPaneState: MultiPaneViewState | undefined;
+  private readonly manualSlotOverrides = new Map<number, string>();
   private cardDisplay: WalkthroughCardDisplay;
+  private maxVisiblePanes: number;
   private renderSeq = 0;
 
   constructor(
@@ -264,6 +362,7 @@ export class WalkthroughUI implements vscode.Disposable {
     private readonly diffService: DiffService
   ) {
     this.cardDisplay = this.readCardDisplaySetting();
+    this.maxVisiblePanes = this.readMaxVisiblePanesSetting();
     void this.syncCardDisplayContext();
 
     this.commentController = vscode.comments.createCommentController(
@@ -287,6 +386,7 @@ export class WalkthroughUI implements vscode.Disposable {
       onFocusCallout: (index) => this.focusCallout(index),
       onDismissCallout: () => this.dismissCalloutCard(),
       onNavigateCall: (target) => this.navigateToCall(target),
+      onFocusPane: (paneId) => this.focusPane(paneId),
       onInspectVariable: (index) => this.inspectVariable(index),
       onCopyVariable: (index) => this.copyVariable(index),
     });
@@ -329,6 +429,17 @@ export class WalkthroughUI implements vscode.Disposable {
                 await this.renderSnapshot(snap);
               }
             })();
+          }
+        }
+        if (e.affectsConfiguration('vsAgent.walkthrough.maxVisiblePanes')) {
+          const nextMax = this.readMaxVisiblePanesSetting();
+          if (nextMax !== this.maxVisiblePanes) {
+            this.maxVisiblePanes = nextMax;
+            this.manualSlotOverrides.clear();
+            const snap = this.store.getSnapshot(true);
+            if (snap.walkthrough) {
+              void this.renderSnapshot(snap);
+            }
           }
         }
       }),
@@ -379,6 +490,16 @@ export class WalkthroughUI implements vscode.Disposable {
     return 'inline';
   }
 
+  private readMaxVisiblePanesSetting(): number {
+    const raw = vscode.workspace
+      .getConfiguration('vsAgent')
+      .get<number>('walkthrough.maxVisiblePanes', 2);
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return 2;
+    }
+    return Math.min(6, Math.max(1, Math.floor(raw)));
+  }
+
   private async syncCardDisplayContext(): Promise<void> {
     await vscode.commands.executeCommand(
       'setContext',
@@ -388,11 +509,35 @@ export class WalkthroughUI implements vscode.Disposable {
   }
 
   private syncReaderView(snap: WalkthroughStateSnapshot): void {
+    const stageCtx = resolveStageContext(snap.walkthrough, snap.currentStepIndex);
+    const multiPane =
+      snap.walkthrough
+        ? resolveMultiPaneViewState(
+            snap.walkthrough,
+            snap.currentStepIndex,
+            this.maxVisiblePanes,
+            this.manualSlotOverrides
+          )
+        : undefined;
+    const calloutStyles = (snap.currentStep?.callouts ?? []).map((c) =>
+      resolveCalloutHighlightStyle(c.style, this.activeStepStyle)
+    );
     this.readerView.update({
       walkthrough: snap.walkthrough,
       stepIndex: snap.currentStepIndex,
       isStale: snap.walkthrough ? this.store.isStepStale(snap.currentStepIndex) : false,
       activeCalloutIndex: this.activeCalloutIndex,
+      calloutStyles: calloutStyles.length > 0 ? calloutStyles : undefined,
+      stage: stageCtx
+        ? {
+            title: stageCtx.stage.title,
+            summary: stageCtx.stage.summary,
+            stageNumber: stageCtx.stageNumber,
+            totalStages: stageCtx.totalStages,
+            isFirstStepOfStage: stageCtx.isFirstStepOfStage,
+          }
+        : undefined,
+      panePills: multiPane?.enabled ? multiPane.panePills : undefined,
     });
   }
 
@@ -419,42 +564,146 @@ export class WalkthroughUI implements vscode.Disposable {
       if (stepKey !== this.lastStepKey) {
         this.lastStepKey = stepKey;
         this.activeCalloutIndex = undefined;
+        this.manualSlotOverrides.clear();
       }
 
       this.activeStepUri = uri;
       const range = toLineRange(doc, step.startLine, step.endLine);
       this.activeStepRange = range;
 
-      if (snap.shouldReveal) {
-        const editor = await vscode.window.showTextDocument(doc, {
-          preview: false,
-          preserveFocus: false,
-        });
-        if (seq !== this.renderSeq) {
-          return;
-        }
-        const revealEndLine =
-          range.end.line - range.start.line > 20
-            ? Math.min(range.end.line, range.start.line + 12)
-            : range.end.line;
-        editor.revealRange(
-          new vscode.Range(range.start.line, 0, revealEndLine, 0),
-          vscode.TextEditorRevealType.InCenter
-        );
-      }
+      const multiPane = resolveMultiPaneViewState(
+        snap.walkthrough,
+        snap.currentStepIndex,
+        this.maxVisiblePanes,
+        this.manualSlotOverrides
+      );
+      this.lastMultiPaneState = multiPane;
 
       this.dismissCalloutCardInternal();
       this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
+      this.highlights.clearByPrefix(PASSIVE_PANE_HIGHLIGHT_PREFIX);
 
-      this.highlights.setHighlight({
-        id: WALKTHROUGH_HIGHLIGHT_ID,
-        uri,
-        range,
-        style: 'focus',
-        source: 'walkthrough',
-        label: `[${stepNumber}/${total}] ${step.title}`,
-      });
+      const revealRangeTop = (editor: vscode.TextEditor, targetRange: vscode.Range): void => {
+        const revealEndLine =
+          targetRange.end.line - targetRange.start.line > 20
+            ? Math.min(targetRange.end.line, targetRange.start.line + 12)
+            : targetRange.end.line;
+        editor.revealRange(
+          new vscode.Range(targetRange.start.line, 0, revealEndLine, 0),
+          vscode.TextEditorRevealType.InCenter
+        );
+      };
 
+      let activeStepStyle: HighlightStyle = 'focus';
+
+      if (multiPane.enabled) {
+        this.activeViewColumn = (multiPane.activeSlot + 1) as vscode.ViewColumn;
+
+        // Open slots in ascending slot order (0, 1, 2...) so VS Code creates columns predictably
+        for (const slotStep of multiPane.slotSteps) {
+          const targetCol = (slotStep.slot + 1) as vscode.ViewColumn;
+          if (slotStep.isActive) {
+            if (snap.shouldReveal) {
+              const editor = await vscode.window.showTextDocument(doc, {
+                viewColumn: targetCol,
+                preview: false,
+                preserveFocus: false,
+              });
+              if (seq !== this.renderSeq) {
+                return;
+              }
+              revealRangeTop(editor, range);
+            }
+            activeStepStyle = `pane-${slotStep.colorIndex}` as HighlightStyle;
+            this.highlights.setHighlight({
+              id: WALKTHROUGH_HIGHLIGHT_ID,
+              uri,
+              range,
+              style: activeStepStyle,
+              source: 'walkthrough',
+              label: `[${slotStep.label} · ${stepNumber}/${total}] ${step.title}`,
+            });
+          } else {
+            const companionStep = snap.walkthrough.steps[slotStep.stepIndex];
+            if (!companionStep) {
+              continue;
+            }
+            try {
+              const compUri = resolveWorkspacePath(companionStep.filePath);
+              const compDoc = await vscode.workspace.openTextDocument(compUri);
+              if (seq !== this.renderSeq) {
+                return;
+              }
+              const compRange = toLineRange(
+                compDoc,
+                companionStep.startLine,
+                companionStep.endLine
+              );
+              if (snap.shouldReveal) {
+                const compEditor = await vscode.window.showTextDocument(compDoc, {
+                  viewColumn: targetCol,
+                  preview: false,
+                  preserveFocus: true,
+                });
+                if (seq !== this.renderSeq) {
+                  return;
+                }
+                revealRangeTop(compEditor, compRange);
+              }
+              const passiveStyle = `pane-${slotStep.colorIndex}-passive` as HighlightStyle;
+              this.highlights.setHighlight({
+                id: `${PASSIVE_PANE_HIGHLIGHT_PREFIX}${slotStep.slot}`,
+                uri: compUri,
+                range: compRange,
+                style: passiveStyle,
+                source: 'walkthrough',
+                label: `${slotStep.label} · Step ${slotStep.stepIndex + 1}/${total}`,
+              });
+            } catch {
+              // Ignore companion file errors so active step still renders cleanly
+            }
+          }
+        }
+
+        // Ensure keyboard focus ends on the active slot if another slot opened after it
+        if (
+          snap.shouldReveal &&
+          multiPane.slotSteps.length > 0 &&
+          !multiPane.slotSteps[multiPane.slotSteps.length - 1].isActive
+        ) {
+          await vscode.window.showTextDocument(doc, {
+            viewColumn: this.activeViewColumn,
+            preview: false,
+            preserveFocus: false,
+          });
+          if (seq !== this.renderSeq) {
+            return;
+          }
+        }
+      } else {
+        this.activeViewColumn = undefined;
+        if (snap.shouldReveal) {
+          const editor = await vscode.window.showTextDocument(doc, {
+            preview: false,
+            preserveFocus: false,
+          });
+          if (seq !== this.renderSeq) {
+            return;
+          }
+          revealRangeTop(editor, range);
+        }
+
+        this.highlights.setHighlight({
+          id: WALKTHROUGH_HIGHLIGHT_ID,
+          uri,
+          range,
+          style: 'focus',
+          source: 'walkthrough',
+          label: `[${stepNumber}/${total}] ${step.title}`,
+        });
+      }
+
+      this.activeStepStyle = activeStepStyle;
       const callouts = step.callouts ?? [];
       for (let i = 0; i < callouts.length; i++) {
         const callout = callouts[i];
@@ -463,7 +712,7 @@ export class WalkthroughUI implements vscode.Disposable {
           id: `${CALLOUT_HIGHLIGHT_PREFIX}${i}`,
           uri,
           range: calloutRange,
-          style: callout.style ?? 'warning',
+          style: resolveCalloutHighlightStyle(callout.style, activeStepStyle),
           source: 'walkthrough',
           label: callout.label,
           hoverMessage: callout.note
@@ -484,6 +733,7 @@ export class WalkthroughUI implements vscode.Disposable {
         const movedFocus = await this.readerView.reveal(true);
         if (movedFocus && seq === this.renderSeq) {
           await vscode.window.showTextDocument(doc, {
+            ...(this.activeViewColumn ? { viewColumn: this.activeViewColumn } : {}),
             preview: false,
             preserveFocus: false,
           });
@@ -556,6 +806,7 @@ export class WalkthroughUI implements vscode.Disposable {
     try {
       const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
       const editor = await vscode.window.showTextDocument(doc, {
+        ...(this.activeViewColumn ? { viewColumn: this.activeViewColumn } : {}),
         preview: false,
         preserveFocus: false,
       });
@@ -571,8 +822,9 @@ export class WalkthroughUI implements vscode.Disposable {
         return;
       }
 
+      const resolvedCalloutStyle = resolveCalloutHighlightStyle(callout.style, this.activeStepStyle);
       const md = new vscode.MarkdownString(
-        buildCalloutCardMarkdown(callout, snap.currentStep.title)
+        buildCalloutCardMarkdown(callout, snap.currentStep.title, resolvedCalloutStyle)
       );
       md.supportHtml = true;
       md.supportThemeIcons = true;
@@ -616,6 +868,7 @@ export class WalkthroughUI implements vscode.Disposable {
     try {
       const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
       const editor = await vscode.window.showTextDocument(doc, {
+        ...(this.activeViewColumn ? { viewColumn: this.activeViewColumn } : {}),
         preview: false,
         preserveFocus: false,
       });
@@ -762,16 +1015,107 @@ export class WalkthroughUI implements vscode.Disposable {
     vscode.window.setStatusBarMessage(`VS Agent: Could not locate "${target}"`, 3000);
   }
 
+  public async focusPane(paneId: string): Promise<void> {
+    const snap = this.store.getSnapshot();
+    const mp = this.lastMultiPaneState;
+    if (!snap.walkthrough || !mp?.enabled) {
+      return;
+    }
+    const pill = mp.panePills.find((p) => p.paneId === paneId);
+    if (!pill) {
+      return;
+    }
+
+    const targetCol = (pill.slot + 1) as vscode.ViewColumn;
+
+    // Restoring or focusing the active step's own project
+    if (pill.status === 'active') {
+      if (!pill.isVisible) {
+        this.manualSlotOverrides.delete(pill.slot);
+        this.highlights.removeHighlight(`${PASSIVE_PANE_HIGHLIGHT_PREFIX}${pill.slot}`);
+        this.lastMultiPaneState = resolveMultiPaneViewState(
+          snap.walkthrough,
+          snap.currentStepIndex,
+          this.maxVisiblePanes,
+          this.manualSlotOverrides
+        );
+        this.syncReaderView(snap);
+      }
+      await this.focusStepCard();
+      return;
+    }
+
+    const targetStepIdx = pill.lastStepIndex ?? pill.firstStepIndex;
+    if (targetStepIdx === undefined) {
+      return;
+    }
+    const targetStep = snap.walkthrough.steps[targetStepIdx];
+    if (!targetStep) {
+      return;
+    }
+
+    try {
+      const uri = resolveWorkspacePath(targetStep.filePath);
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const editor = await vscode.window.showTextDocument(doc, {
+        viewColumn: targetCol,
+        preview: false,
+        preserveFocus: false,
+      });
+      const targetRange = toLineRange(doc, targetStep.startLine, targetStep.endLine);
+      editor.revealRange(targetRange, vscode.TextEditorRevealType.InCenter);
+
+      if (!pill.isVisible) {
+        this.manualSlotOverrides.set(pill.slot, pill.paneId);
+        const total = snap.walkthrough.steps.length;
+        const passiveStyle = `pane-${pill.colorIndex}-passive` as HighlightStyle;
+        this.highlights.setHighlight({
+          id: `${PASSIVE_PANE_HIGHLIGHT_PREFIX}${pill.slot}`,
+          uri,
+          range: targetRange,
+          style: passiveStyle,
+          source: 'walkthrough',
+          label: `${pill.label} · Step ${targetStepIdx + 1}/${total}`,
+        });
+        this.lastMultiPaneState = resolveMultiPaneViewState(
+          snap.walkthrough,
+          snap.currentStepIndex,
+          this.maxVisiblePanes,
+          this.manualSlotOverrides
+        );
+        this.syncReaderView(snap);
+      }
+    } catch {
+      // Ignore if file cannot be opened
+    }
+  }
+
   private buildStepComment(snap: WalkthroughStateSnapshot): vscode.Comment {
     const wt = snap.walkthrough!;
     const step = snap.currentStep!;
     const stepNumber = snap.currentStepIndex + 1;
     const total = wt.steps.length;
+    const stageCtx = resolveStageContext(wt, snap.currentStepIndex);
+    const activePill = this.lastMultiPaneState?.enabled
+      ? this.lastMultiPaneState.panePills.find((p) => p.status === 'active')
+      : undefined;
 
     const markdown = buildStepCardMarkdown({
       step,
       scenario: wt.scenario,
       isStale: this.store.isStepStale(snap.currentStepIndex),
+      stage: stageCtx
+        ? {
+            title: stageCtx.stage.title,
+            summary: stageCtx.stage.summary,
+            stageNumber: stageCtx.stageNumber,
+            totalStages: stageCtx.totalStages,
+            isFirstStepOfStage: stageCtx.isFirstStepOfStage,
+          }
+        : undefined,
+      activePane: activePill
+        ? { label: activePill.label, colorIndex: activePill.colorIndex }
+        : undefined,
     });
 
     const md = new vscode.MarkdownString(markdown);
@@ -931,10 +1275,15 @@ export class WalkthroughUI implements vscode.Disposable {
     this.dismissCalloutCardInternal();
     this.activeCalloutIndex = undefined;
     this.lastStepKey = undefined;
+    this.lastMultiPaneState = undefined;
+    this.manualSlotOverrides.clear();
     this.activeStepUri = undefined;
     this.activeStepRange = undefined;
+    this.activeStepStyle = 'focus';
+    this.activeViewColumn = undefined;
     this.highlights.removeHighlight(WALKTHROUGH_HIGHLIGHT_ID);
     this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
+    this.highlights.clearByPrefix(PASSIVE_PANE_HIGHLIGHT_PREFIX);
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(this.inlineVarDecoration, []);
     }

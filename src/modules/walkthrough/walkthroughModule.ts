@@ -20,10 +20,14 @@ import {
   stepCalloutSchema,
   stepDiffSchema,
   variableTraceSchema,
+  walkthroughPaneSchema,
+  walkthroughStageSchema,
   walkthroughStepSchema,
   type StepCallout,
   type StepCalloutInput,
   type Walkthrough,
+  type WalkthroughPane,
+  type WalkthroughStage,
   type WalkthroughStep,
   type WalkthroughStepInput,
 } from './types.js';
@@ -149,7 +153,9 @@ async function resolveCalloutInputs(
 }
 
 async function resolveAndValidateSteps(
-  inputs: WalkthroughStepInput[]
+  inputs: WalkthroughStepInput[],
+  stages?: WalkthroughStage[],
+  panes?: WalkthroughPane[]
 ): Promise<{ steps: WalkthroughStep[]; warnings: string[] }> {
   const fileCache = new Map<string, StepLocationInfo>();
   const symbolCache = new Map<string, DocumentFlatSymbol[]>();
@@ -165,6 +171,22 @@ async function resolveAndValidateSteps(
 
   const steps: WalkthroughStep[] = [];
   const warnings: string[] = [];
+
+  const stageIds = new Set<string>();
+  for (const s of stages ?? []) {
+    if (stageIds.has(s.id)) {
+      warnings.push(`Duplicate stage id "${s.id}".`);
+    }
+    stageIds.add(s.id);
+  }
+
+  const paneIds = new Set<string>();
+  for (const p of panes ?? []) {
+    if (paneIds.has(p.id)) {
+      warnings.push(`Duplicate pane id "${p.id}".`);
+    }
+    paneIds.add(p.id);
+  }
 
   for (let i = 0; i < inputs.length; i++) {
     const input = inputs[i];
@@ -221,6 +243,12 @@ async function resolveAndValidateSteps(
       ...(resolvedCallouts ? { callouts: resolvedCallouts } : {}),
     };
     steps.push(resolved);
+    if (resolved.stageId && stages && stages.length > 0 && !stageIds.has(resolved.stageId)) {
+      warnings.push(`Step ${stepNumber}: stageId "${resolved.stageId}" not found in stages[].`);
+    }
+    if (resolved.pane && panes && panes.length > 0 && !paneIds.has(resolved.pane)) {
+      warnings.push(`Step ${stepNumber}: pane "${resolved.pane}" not found in panes[].`);
+    }
     warnings.push(...validateStepLocation(resolved, stepNumber, inspectCached));
   }
 
@@ -354,6 +382,18 @@ export class WalkthroughModule implements VsAgentModule {
           .string()
           .optional()
           .describe('Concrete example scenario (e.g. "Zero-load payload").'),
+        stages: z
+          .array(walkthroughStageSchema)
+          .optional()
+          .describe('Optional logical stages grouping steps.'),
+        panes: z
+          .array(walkthroughPaneSchema)
+          .min(2)
+          .max(6)
+          .optional()
+          .describe(
+            'Optional parallel project/layer panes (typically 2–3, e.g. VB6 vs Java or Auth/Core/Scheduler). Omit for single-pane tours.'
+          ),
         steps: z
           .array(walkthroughStepSchema)
           .min(1)
@@ -367,13 +407,24 @@ export class WalkthroughModule implements VsAgentModule {
           .optional()
           .describe('1-based step to open first (default: 1).'),
       },
-      handler: async ({ id, title, description, scenario, steps: stepInputs, startAtStep }) => {
-        const { steps, warnings } = await resolveAndValidateSteps(stepInputs);
+      handler: async ({
+        id,
+        title,
+        description,
+        scenario,
+        stages,
+        panes,
+        steps: stepInputs,
+        startAtStep,
+      }) => {
+        const { steps, warnings } = await resolveAndValidateSteps(stepInputs, stages, panes);
         const wt: Walkthrough = {
           id: id ?? `wt-${Date.now()}`,
           title,
           description,
           scenario,
+          ...(stages && stages.length > 0 ? { stages } : {}),
+          ...(panes && panes.length >= 2 ? { panes } : {}),
           steps,
           createdAt: Date.now(),
         };
@@ -382,6 +433,8 @@ export class WalkthroughModule implements VsAgentModule {
           id: wt.id,
           title: wt.title,
           ...(wt.scenario ? { scenario: wt.scenario } : {}),
+          ...(wt.stages ? { stageCount: wt.stages.length } : {}),
+          ...(wt.panes ? { panes: wt.panes.map((p) => p.id) } : {}),
           totalSteps: wt.steps.length,
           currentStep: snap.currentStepIndex + 1,
           currentStepTitle: snap.currentStep?.title ?? null,
@@ -493,6 +546,8 @@ export class WalkthroughModule implements VsAgentModule {
         scenario: z.string().optional().describe('Updated walkthrough scenario label.'),
         title: z.string().optional(),
         badge: stepBadgeSchema.optional(),
+        stageId: z.string().optional().describe('Updated stage id matching stages[].'),
+        pane: z.string().optional().describe('Updated pane id matching panes[].'),
         filePath: z
           .string()
           .optional()
@@ -514,6 +569,8 @@ export class WalkthroughModule implements VsAgentModule {
         scenario,
         title,
         badge,
+        stageId,
+        pane,
         filePath,
         symbol,
         startLine,
@@ -537,6 +594,8 @@ export class WalkthroughModule implements VsAgentModule {
         const patch: Partial<WalkthroughStep> = {};
         if (title !== undefined) patch.title = title;
         if (badge !== undefined) patch.badge = badge;
+        if (stageId !== undefined) patch.stageId = stageId;
+        if (pane !== undefined) patch.pane = pane;
         if (filePath !== undefined) patch.filePath = filePath;
         if (startLine !== undefined) patch.startLine = startLine;
         if (endLine !== undefined) patch.endLine = endLine;

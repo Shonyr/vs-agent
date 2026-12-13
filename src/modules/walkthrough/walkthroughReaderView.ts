@@ -1,7 +1,11 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import type { Walkthrough } from './types.js';
-import { buildWalkthroughReaderHtml } from './walkthroughReaderHtml.js';
+import {
+  buildWalkthroughReaderHtml,
+  type ReaderPanePill,
+  type ReaderStageMeta,
+} from './walkthroughReaderHtml.js';
 
 export const WALKTHROUGH_READER_VIEW_ID = 'vsAgent.walkthroughReader';
 
@@ -10,6 +14,9 @@ export interface WalkthroughReaderState {
   stepIndex: number;
   isStale: boolean;
   activeCalloutIndex?: number;
+  calloutStyles?: string[];
+  stage?: ReaderStageMeta;
+  panePills?: ReaderPanePill[];
 }
 
 export interface WalkthroughReaderCallbacks {
@@ -20,6 +27,7 @@ export interface WalkthroughReaderCallbacks {
   onFocusCallout: (index: number) => Promise<void> | void;
   onDismissCallout: () => void;
   onNavigateCall: (target: string) => Promise<void> | void;
+  onFocusPane: (paneId: string) => Promise<void> | void;
   onInspectVariable: (index: number) => Promise<void> | void;
   onCopyVariable: (index: number) => Promise<void> | void;
 }
@@ -97,6 +105,9 @@ export class WalkthroughReaderViewProvider
       stepIndex: this.state.stepIndex,
       isStale: this.state.isStale,
       activeCalloutIndex: this.state.activeCalloutIndex,
+      calloutStyles: this.state.calloutStyles,
+      stage: this.state.stage,
+      panePills: this.state.panePills,
     });
   }
 
@@ -134,6 +145,11 @@ export class WalkthroughReaderViewProvider
       case 'navigateCall':
         if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
           await this.callbacks.onNavigateCall(msg.target);
+        }
+        break;
+      case 'focusPane':
+        if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
+          await this.callbacks.onFocusPane(msg.target);
         }
         break;
       case 'inspectVariable':

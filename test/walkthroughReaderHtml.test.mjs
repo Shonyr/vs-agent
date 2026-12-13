@@ -101,6 +101,7 @@ describe('buildWalkthroughReaderHtml', () => {
       stepIndex: 0,
       isStale: true,
       activeCalloutIndex: 0,
+      calloutStyles: ['callout-contrast'],
     });
 
     assert.match(
@@ -113,6 +114,7 @@ describe('buildWalkthroughReaderHtml', () => {
     // Step 1/2 toolbar state: prev disabled, next enabled, diff visible, no duplicated view/title controls
     assert.match(html, /Step 1\/2/);
     assert.match(html, /Invoice Migration &lt;VB6 -&gt; Java&gt;/);
+    assert.match(html, /title="Scenario: Tax-exempt order"/);
     assert.match(html, /validator\.ts · L12–28/);
     assert.match(html, /data-action="prev" disabled/);
     assert.match(html, /data-action="next" title=/);
@@ -125,10 +127,12 @@ describe('buildWalkthroughReaderHtml', () => {
     assert.doesNotMatch(html, /data-action="toggleInlineValues"/);
     assert.doesNotMatch(html, /data-action="switchDisplay"/);
 
-    // Stale banner, badge, expanded callout detail, calls, variables, change summary
+    // Stale banner, badge, resolved coral callout detail, calls, variables, change summary
     assert.match(html, /File modified since this walkthrough was created/);
     assert.match(html, /class="badge badge-warning">WARNING<\/span>/);
-    assert.match(html, /class="callout-detail callout-warning"/);
+    assert.match(html, /class="inline-callout-link callout-contrast"/);
+    assert.match(html, /class="chip callout-contrast selected"/);
+    assert.match(html, /class="callout-detail callout-contrast"/);
     assert.match(html, /Matches legacy <strong>VB6<\/strong> <code>Round\(\)<\/code>\./);
     assert.match(html, /data-action="dismissCallout"/);
     assert.match(html, /data-action="navigateCall" data-target="TaxService\.compute"/);
@@ -159,5 +163,57 @@ describe('buildWalkthroughReaderHtml', () => {
     });
 
     assert.match(html, /No active walkthrough/);
+  });
+
+  it('renders stage banner, concept badge, and clickable multi-pane project pills without inline styles', () => {
+    const html = buildWalkthroughReaderHtml({
+      nonce: 'n4',
+      walkthrough: {
+        ...sampleWalkthrough,
+        steps: [
+          {
+            ...sampleWalkthrough.steps[0],
+            badge: 'concept',
+          },
+        ],
+      },
+      stepIndex: 0,
+      isStale: false,
+      stage: {
+        title: 'Tax Parity',
+        summary: 'Compares legacy VB6 with Java service.',
+        stageNumber: 1,
+        totalStages: 2,
+        isFirstStepOfStage: true,
+      },
+      panePills: [
+        { paneId: 'auth', label: 'Auth', colorIndex: 0, slot: 0, status: 'hidden', lastStepIndex: 0 },
+        { paneId: 'core', label: 'Core', colorIndex: 1, slot: 1, status: 'visible', lastStepIndex: 1 },
+        { paneId: 'scheduler', label: 'Scheduler', colorIndex: 2, slot: 0, status: 'active', lastStepIndex: 2 },
+      ],
+    });
+
+    assert.doesNotMatch(html, /\sstyle="/);
+    assert.match(html, /class="badge badge-concept">CONCEPT<\/span>/);
+    assert.match(html, /Stage 1\/2 · Tax Parity/);
+    assert.match(html, /Compares legacy VB6 with Java service\./);
+    assert.match(html, /class="pane-bar"/);
+    assert.match(html, /class="pane-pill pane-color-0 pane-hidden" data-action="focusPane" data-target="auth"/);
+    assert.match(html, /class="pane-pill pane-color-1 pane-visible" data-action="focusPane" data-target="core"/);
+    assert.match(html, /class="pane-pill pane-color-2 pane-active" data-action="focusPane" data-target="scheduler"/);
+    assert.match(html, /Live Example Data \(Tax-exempt order\) · Illustrative/);
+
+    const coveredHtml = buildWalkthroughReaderHtml({
+      nonce: 'n5',
+      walkthrough: sampleWalkthrough,
+      stepIndex: 0,
+      isStale: false,
+      panePills: [
+        { paneId: 'auth', label: 'Auth', colorIndex: 0, slot: 0, status: 'visible', isVisible: true, lastStepIndex: 0 },
+        { paneId: 'scheduler', label: 'Scheduler', colorIndex: 2, slot: 0, status: 'active', isVisible: false, lastStepIndex: 2 },
+      ],
+    });
+    assert.match(coveredHtml, /class="pane-pill pane-color-2 pane-active pane-covered"/);
+    assert.doesNotMatch(coveredHtml, /Scheduler <span class="pane-col">/);
   });
 });
