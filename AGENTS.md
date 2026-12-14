@@ -51,4 +51,4 @@
 ## Repo Conventions
 - **Language:** English for code, extension UI, public docs, and commit messages.
 - **Commits:** short, direct messages (e.g. `"Add dual-pane walkthroughs and rich cards"`).
-- **Docs:** read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for current internals, [docs/ROADMAP.md](docs/ROADMAP.md) for planned phases, and [docs/MARKET-ANALYSIS.md](docs/MARKET-ANALYSIS.md) for competitor positioning and the narrated-walkthrough product vision. Keep local working notes (`docs/handoff*.md`, `docs/review-notes-*.md`) gitignored.
+- **Docs:** read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for current internals, [docs/ROADMAP.md](docs/ROADMAP.md) for planned phases, and [docs/MARKET-ANALYSIS.md](docs/MARKET-ANALYSIS.md) for competitor positioning and the narrated-walkthrough product vision.

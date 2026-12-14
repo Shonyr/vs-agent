@@ -4,9 +4,3 @@ dist/
 .env*
 .DS_Store
 Thumbs.db
-
-# Local development notes / Spanish drafts
-docs/review-notes-*.md
-docs/spec-*.md
-docs/roadmap-ide-capabilities.md
-docs/handoff*.md
