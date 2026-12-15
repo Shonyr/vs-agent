@@ -4,7 +4,9 @@ import type { Walkthrough } from './types.js';
 import {
   buildWalkthroughReaderHtml,
   normalizeReaderFontScale,
+  normalizeReaderLayoutMode,
   type ReaderFontScale,
+  type ReaderLayoutMode,
   type ReaderPanePill,
   type ReaderStageMeta,
   type WalkthroughReaderHost,
@@ -21,6 +23,7 @@ export interface WalkthroughReaderState {
   stage?: ReaderStageMeta;
   panePills?: ReaderPanePill[];
   fontScale?: ReaderFontScale;
+  layoutMode?: ReaderLayoutMode;
 }
 
 export interface WalkthroughReaderCallbacks {
@@ -28,6 +31,7 @@ export interface WalkthroughReaderCallbacks {
   onPrevious: () => void;
   onGoToStep: (index: number) => void;
   onSetFontScale: (scale: ReaderFontScale) => void;
+  onSetLayoutMode: (mode: ReaderLayoutMode) => void;
   onShowDiff: () => Promise<void> | void;
   onFocusStep: () => Promise<void> | void;
   onFocusCallout: (index: number) => Promise<void> | void;
@@ -58,6 +62,7 @@ export function renderReaderHtml(
     stage: state.stage,
     panePills: state.panePills,
     fontScale: state.fontScale,
+    layoutMode: state.layoutMode,
   });
 }
 
@@ -74,6 +79,7 @@ export async function dispatchReaderMessage(
     index?: unknown;
     target?: unknown;
     scale?: unknown;
+    mode?: unknown;
   };
 
   switch (msg.action) {
@@ -91,6 +97,11 @@ export async function dispatchReaderMessage(
     case 'setFontScale':
       if (typeof msg.scale === 'number') {
         callbacks.onSetFontScale(normalizeReaderFontScale(msg.scale));
+      }
+      break;
+    case 'setLayoutMode':
+      if (typeof msg.mode === 'string') {
+        callbacks.onSetLayoutMode(normalizeReaderLayoutMode(msg.mode));
       }
       break;
     case 'showDiff':
@@ -177,6 +188,11 @@ export class WalkthroughReaderViewProvider
   /** Persists a new fontScale in cached state without rebuilding the DOM (webview already updated live). */
   public syncFontScale(fontScale: ReaderFontScale): void {
     this.state = { ...this.state, fontScale };
+  }
+
+  /** Persists a new layoutMode in cached state without rebuilding the DOM (webview already updated live). */
+  public syncLayoutMode(layoutMode: ReaderLayoutMode): void {
+    this.state = { ...this.state, layoutMode };
   }
 
   /**

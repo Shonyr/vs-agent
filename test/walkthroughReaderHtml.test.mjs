@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildWalkthroughReaderHtml,
   normalizeReaderFontScale,
+  normalizeReaderLayoutMode,
   renderSafeMarkdownToHtml,
 } from '../src/modules/walkthrough/walkthroughReaderHtml.ts';
 
@@ -246,22 +247,26 @@ describe('buildWalkthroughReaderHtml', () => {
     assert.match(html, /<span class="section-label">Live Example Data<\/span>\s*<span class="section-pill">Illustrative<\/span>/);
     assert.match(html, /<div class="section-sub">Tax-exempt order<\/div>/);
     assert.match(html, /<progress class="step-progress" value="1" max="1"/);
-    assert.match(html, /<body data-host="view" class="scale-100">/);
+    assert.match(html, /<body data-host="view" data-layout="auto" class="scale-100">/);
 
     const editorHostHtml = buildWalkthroughReaderHtml({
       nonce: 'n4b',
       host: 'editor',
       fontScale: 120,
+      layoutMode: 'stacked',
       walkthrough: sampleWalkthrough,
       stepIndex: 0,
       isStale: false,
     });
-    assert.match(editorHostHtml, /<body data-host="editor" class="scale-120">/);
+    assert.match(editorHostHtml, /<body data-host="editor" data-layout="stacked" class="scale-120">/);
     assert.match(editorHostHtml, /data-font-op="reset" title="Reset to VS Code default size">120% ↺<\/button>/);
+    assert.match(editorHostHtml, /data-layout-mode="stacked" aria-pressed="true"/);
     assert.match(editorHostHtml, /<span class="file-dir">orders\/<\/span>/);
     assert.doesNotMatch(editorHostHtml, /\sstyle="/);
     assert.equal(normalizeReaderFontScale(112), 110);
     assert.equal(normalizeReaderFontScale(undefined), 100);
+    assert.equal(normalizeReaderLayoutMode('split'), 'split');
+    assert.equal(normalizeReaderLayoutMode('invalid'), 'auto');
 
     const coveredHtml = buildWalkthroughReaderHtml({
       nonce: 'n5',

@@ -25,7 +25,9 @@ import {
 } from './walkthroughHelpers.js';
 import {
   normalizeReaderFontScale,
+  normalizeReaderLayoutMode,
   type ReaderFontScale,
+  type ReaderLayoutMode,
   type WalkthroughCardDisplay,
 } from './walkthroughReaderHtml.js';
 import { WalkthroughReaderEditorPanel } from './walkthroughReaderPanel.js';
@@ -369,6 +371,7 @@ export class WalkthroughUI implements vscode.Disposable {
   private cardDisplay: WalkthroughCardDisplay;
   private maxVisiblePanes: number;
   private readerFontScale: ReaderFontScale;
+  private readerLayoutMode: ReaderLayoutMode;
   private renderSeq = 0;
 
   constructor(
@@ -381,6 +384,9 @@ export class WalkthroughUI implements vscode.Disposable {
     this.maxVisiblePanes = this.readMaxVisiblePanesSetting();
     this.readerFontScale = normalizeReaderFontScale(
       this.globalState?.get<number>('vsAgent.walkthrough.readerFontScale', 100)
+    );
+    this.readerLayoutMode = normalizeReaderLayoutMode(
+      this.globalState?.get<string>('vsAgent.walkthrough.readerLayoutMode', 'auto')
     );
     void this.syncCardDisplayContext();
 
@@ -405,6 +411,9 @@ export class WalkthroughUI implements vscode.Disposable {
       },
       onSetFontScale: (scale) => {
         this.setReaderFontScale(scale);
+      },
+      onSetLayoutMode: (mode) => {
+        this.setReaderLayoutMode(mode);
       },
       onShowDiff: () => this.openCurrentStepDiff(),
       onFocusStep: () => this.focusStepCard(),
@@ -588,6 +597,7 @@ export class WalkthroughUI implements vscode.Disposable {
         : undefined,
       panePills: multiPane?.enabled ? multiPane.panePills : undefined,
       fontScale: this.readerFontScale,
+      layoutMode: this.readerLayoutMode,
     };
     this.readerView.update(state);
     this.readerPanel.update(state);
@@ -599,6 +609,14 @@ export class WalkthroughUI implements vscode.Disposable {
     this.readerView.syncFontScale(normalized);
     this.readerPanel.syncFontScale(normalized);
     void this.globalState?.update('vsAgent.walkthrough.readerFontScale', normalized);
+  }
+
+  private setReaderLayoutMode(mode: ReaderLayoutMode): void {
+    const normalized = normalizeReaderLayoutMode(mode);
+    this.readerLayoutMode = normalized;
+    this.readerView.syncLayoutMode(normalized);
+    this.readerPanel.syncLayoutMode(normalized);
+    void this.globalState?.update('vsAgent.walkthrough.readerLayoutMode', normalized);
   }
 
   /** Maps multi-pane slots to editor columns, skipping the editor Reader's group. */
