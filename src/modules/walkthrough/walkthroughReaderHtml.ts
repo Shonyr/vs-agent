@@ -3,6 +3,16 @@ import type { StepBadge, StepCallout, VariableTrace, Walkthrough, WalkthroughSte
 export type WalkthroughCardDisplay = 'inline' | 'panel' | 'both' | 'editor';
 export type WalkthroughReaderHost = 'view' | 'editor';
 
+export const READER_LAYOUT_MODES = ['auto', 'stacked', 'split'] as const;
+export type ReaderLayoutMode = (typeof READER_LAYOUT_MODES)[number];
+
+export function normalizeReaderLayoutMode(value: string | undefined): ReaderLayoutMode {
+  if (value === 'stacked' || value === 'split' || value === 'auto') {
+    return value;
+  }
+  return 'auto';
+}
+
 export const READER_FONT_SCALES = [85, 90, 95, 100, 110, 120, 130, 140] as const;
 export type ReaderFontScale = (typeof READER_FONT_SCALES)[number];
 
@@ -491,6 +501,7 @@ export interface WalkthroughReaderHtmlOptions {
   nonce: string;
   host?: WalkthroughReaderHost;
   fontScale?: ReaderFontScale;
+  layoutMode?: ReaderLayoutMode;
   walkthrough?: Walkthrough;
   stepIndex: number;
   isStale: boolean;
@@ -554,6 +565,7 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     panePills,
   } = options;
   const fontScale = normalizeReaderFontScale(options.fontScale);
+  const layoutMode = normalizeReaderLayoutMode(options.layoutMode);
 
   const step: WalkthroughStep | undefined = walkthrough?.steps[stepIndex];
   const total = walkthrough?.steps.length ?? 0;
@@ -722,10 +734,23 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     const maxScale = READER_FONT_SCALES[READER_FONT_SCALES.length - 1];
     const resetLabel = fontScale === 100 ? '100%' : `${fontScale}% ↺`;
     const fontPopoverHtml = `
-      <div class="font-popover" id="font-menu" hidden role="group" aria-label="Reader text size">
-        <button type="button" class="mini-btn" data-font-op="dec"${fontScale <= minScale ? ' disabled' : ''} title="Decrease text size">A−</button>
-        <button type="button" class="mini-btn subtle" data-font-op="reset"${fontScale === 100 ? ' disabled' : ''} title="Reset to VS Code default size">${resetLabel}</button>
-        <button type="button" class="mini-btn" data-font-op="inc"${fontScale >= maxScale ? ' disabled' : ''} title="Increase text size">A+</button>
+      <div class="font-popover" id="font-menu" hidden role="dialog" aria-label="Reader display options">
+        <div class="popover-row">
+          <span class="popover-label">Text</span>
+          <div class="popover-group" role="group" aria-label="Reader text size">
+            <button type="button" class="mini-btn" data-font-op="dec"${fontScale <= minScale ? ' disabled' : ''} title="Decrease text size">A−</button>
+            <button type="button" class="mini-btn subtle" data-font-op="reset"${fontScale === 100 ? ' disabled' : ''} title="Reset to VS Code default size">${resetLabel}</button>
+            <button type="button" class="mini-btn" data-font-op="inc"${fontScale >= maxScale ? ' disabled' : ''} title="Increase text size">A+</button>
+          </div>
+        </div>
+        <div class="popover-row popover-layout-row">
+          <span class="popover-label">Layout</span>
+          <div class="popover-group" role="group" aria-label="Wide layout mode">
+            <button type="button" class="mini-btn subtle${layoutMode === 'auto' ? ' active' : ''}" data-layout-mode="auto" aria-pressed="${layoutMode === 'auto' ? 'true' : 'false'}" title="Stacked in tall windows, 2 columns in short panels">Auto</button>
+            <button type="button" class="mini-btn subtle${layoutMode === 'stacked' ? ' active' : ''}" data-layout-mode="stacked" aria-pressed="${layoutMode === 'stacked' ? 'true' : 'false'}" title="Full-width explanation with extras underneath">Stacked</button>
+            <button type="button" class="mini-btn subtle${layoutMode === 'split' ? ' active' : ''}" data-layout-mode="split" aria-pressed="${layoutMode === 'split' ? 'true' : 'false'}" title="Side-by-side explanation and extras">2 Cols</button>
+          </div>
+        </div>
       </div>
     `;
 
@@ -755,7 +780,7 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
             <span class="wt-title" title="${escapeAttr(walkthrough.title)}">${escapeHtml(walkthrough.title)}</span>
           </div>
           <div class="toolbar-actions">
-            <button type="button" class="nav-btn subtle font-toggle" data-toggle="font-menu" aria-expanded="false" aria-controls="font-menu" title="Adjust Reader text size">Aa</button>
+            <button type="button" class="nav-btn subtle font-toggle" data-toggle="font-menu" aria-expanded="false" aria-controls="font-menu" title="Adjust Reader text size & layout">Aa</button>
             ${step.diff ? '<button type="button" class="nav-btn" data-action="showDiff" title="Open Step Diff">Diff</button>' : ''}
             <button type="button" class="nav-btn" data-action="prev"${hasPrev ? '' : ' disabled'} title="Previous Step (Alt+Shift+Left)">← Prev</button>
             <button type="button" class="nav-btn primary" data-action="next"${hasNext ? '' : ' disabled'} title="Next Step (Alt+Shift+Right)">Next →</button>
@@ -776,9 +801,9 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
             <div class="step-location">${fileChipHtml}</div>
           </div>
           <div class="markdown">${explanationHtml}</div>
-          ${stepFooterHtml}
         </article>
         ${hasSideMeta ? `<aside class="meta-pane">${sideSections.join('')}</aside>` : ''}
+        ${stepFooterHtml}
       </main>
     `;
   }
@@ -1003,19 +1028,52 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       top: 100%;
       right: 10px;
       margin-top: 4px;
-      padding: 6px 8px;
+      padding: 8px 10px;
       border-radius: 6px;
       border: 1px solid var(--vscode-menu-border, var(--reader-border));
       background: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--vscode-editor-background)));
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
       z-index: 30;
     }
+    .popover-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .popover-layout-row {
+      display: none;
+    }
+    @media (min-width: 720px) {
+      .popover-layout-row {
+        display: flex;
+      }
+    }
+    .popover-label {
+      font-size: 0.78em;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      opacity: 0.72;
+      min-width: 44px;
+    }
+    .popover-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
     .font-popover .mini-btn {
-      font-size: 0.88em;
+      font-size: 0.86em;
       padding: 3px 9px;
+    }
+    .font-popover .mini-btn.active {
+      background: var(--vscode-button-background);
+      color: var(--vscode-button-foreground);
+      border-color: var(--vscode-button-background);
+      opacity: 1;
     }
     .font-popover .mini-btn:disabled {
       opacity: 0.45;
@@ -1144,7 +1202,7 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       opacity: 0.72;
     }
 
-    /* Adaptive content container: Sidebar (1-col), Bottom Panel (2-col independent scroll), Wide Editor/Window (article measure) */
+    /* Adaptive content container: Sidebar (1-col), Bottom Panel (2-col independent scroll), Wide Editor/Window (full-width stacked or split) */
     .content {
       flex: 1 1 auto;
       min-height: 0;
@@ -1167,61 +1225,178 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
       padding-top: 14px;
     }
 
-    /* Wide layouts (>= 720px): Bottom Panel vs Editor Tab / Floating Window */
+    /* Wide layouts (>= 720px): full-width fluid canvas */
     @media (min-width: 720px) {
       .content {
-        padding: 16px 22px 26px;
+        padding: 18px 24px 28px;
       }
-      .content.two-col {
-        grid-template-columns: minmax(0, 1.48fr) minmax(260px, 1fr);
-        gap: 22px;
+
+      /* Stacked extras grid in wide view: fills horizontal space cleanly below full-width narrative */
+      body[data-layout="stacked"] .content.two-col .meta-pane {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px 24px;
+        align-items: start;
+        padding-top: 18px;
       }
-      .content.two-col .meta-pane {
+      body[data-layout="stacked"] .content.two-col .meta-pane > .change-section,
+      body[data-layout="stacked"] .content.two-col .meta-pane > .meta-section:only-child {
+        grid-column: 1 / -1;
+      }
+
+      /* Explicit 2-column split mode on any wide viewport */
+      body[data-layout="split"] .content.two-col {
+        grid-template-columns: minmax(0, 1fr) clamp(280px, 33%, 420px);
+        gap: 24px;
+      }
+      body[data-layout="split"] .content.two-col .narrative {
+        grid-column: 1;
+        grid-row: 1;
+      }
+      body[data-layout="split"] .content.two-col .meta-pane {
+        grid-column: 2;
+        grid-row: 1 / span 2;
         border-top: none;
         padding-top: 0;
         border-left: 1px solid var(--reader-border);
-        padding-left: 18px;
+        padding-left: 20px;
+        align-self: start;
+        position: sticky;
+        top: 0;
+      }
+      body[data-layout="split"] .content.two-col .step-footer {
+        grid-column: 1;
+        grid-row: 2;
       }
     }
 
-    /* Bottom Panel geometry (wide & short): independent scroll per column so prose & metadata stay side-by-side */
+    /* Bottom Panel geometry (wide & short): Auto defaults to 2-col independent scroll */
     @media (min-width: 720px) and (max-height: 500px) {
-      .content.two-col {
+      body[data-layout="auto"] .content.two-col,
+      body[data-layout="split"] .content.two-col {
+        grid-template-columns: minmax(0, 1.48fr) minmax(260px, 1fr);
+        gap: 22px;
         overflow: hidden;
         padding: 12px 18px 0;
         align-content: stretch;
         grid-template-rows: minmax(0, 1fr);
       }
-      .content.two-col .narrative,
-      .content.two-col .meta-pane {
+      body[data-layout="auto"] .content.two-col .narrative,
+      body[data-layout="split"] .content.two-col .narrative {
+        grid-column: 1;
+        grid-row: 1;
         overflow-y: auto;
         min-height: 0;
         padding-bottom: 18px;
         padding-right: 6px;
       }
+      body[data-layout="auto"] .content.two-col .meta-pane,
+      body[data-layout="split"] .content.two-col .meta-pane {
+        grid-column: 2;
+        grid-row: 1;
+        position: static;
+        align-self: stretch;
+        border-top: none;
+        padding-top: 0;
+        border-left: 1px solid var(--reader-border);
+        padding-left: 18px;
+        overflow-y: auto;
+        min-height: 0;
+        padding-bottom: 18px;
+        padding-right: 6px;
+      }
+      body[data-layout="auto"] .content.two-col .step-footer,
+      body[data-layout="split"] .content.two-col .step-footer {
+        display: none;
+      }
     }
 
-    /* Editor tab / Floating window geometry (wide & tall): comfortable article measure */
+    /* Editor tab / Floating window geometry (wide & tall): 100% full width + airy reading rhythm */
     @media (min-width: 720px) and (min-height: 501px) {
       .content {
-        padding: 22px 28px 36px;
-        max-width: 1180px;
-        width: 100%;
-        margin: 0 auto;
+        padding: 24px 30px 40px;
+        gap: 22px;
       }
-      .content.single-col .narrative {
-        max-width: 76ch;
-        width: 100%;
-        margin: 0 auto;
+      /* Auto defaults to full-width stacked with 2-col extras grid underneath */
+      body[data-layout="auto"] .content.two-col .meta-pane {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px 26px;
+        align-items: start;
+        padding-top: 20px;
       }
-      .content.two-col {
+      body[data-layout="auto"] .content.two-col .meta-pane > .change-section,
+      body[data-layout="auto"] .content.two-col .meta-pane > .meta-section:only-child {
+        grid-column: 1 / -1;
+      }
+      body[data-layout="split"] .content.two-col {
         gap: 28px;
       }
-      .content.two-col .markdown {
-        max-width: 72ch;
+      body[data-layout="split"] .content.two-col .meta-pane {
+        padding-left: 24px;
+        gap: 18px;
       }
-      .content.two-col .meta-pane {
-        padding-left: 22px;
+
+      /* More generous typography & vertical rhythm when plenty of reading space is available */
+      .step-header {
+        margin-bottom: 16px;
+      }
+      .step-heading {
+        font-size: 1.38em;
+        line-height: 1.32;
+      }
+      .markdown {
+        font-size: 1.07em;
+        line-height: 1.76;
+      }
+      .markdown p {
+        margin: 0 0 14px;
+      }
+      .markdown h3 {
+        margin: 22px 0 9px;
+        font-size: 1.15em;
+      }
+      .markdown h4 {
+        margin: 16px 0 6px;
+        font-size: 1.05em;
+      }
+      .markdown ul, .markdown ol {
+        margin: 8px 0 14px;
+      }
+      .markdown li {
+        margin-bottom: 6px;
+      }
+      .markdown .code-block {
+        margin: 12px 0 16px;
+      }
+      .markdown pre {
+        padding: 11px 14px;
+        line-height: 1.56;
+      }
+      .markdown blockquote {
+        margin: 12px 0 15px;
+        padding: 9px 14px;
+      }
+      .markdown .table-wrap {
+        margin: 13px 0 16px;
+      }
+      .markdown th, .markdown td {
+        padding: 8px 11px;
+      }
+      .callout-list {
+        gap: 8px;
+      }
+      .callout-trigger {
+        padding: 8px 10px;
+      }
+      .callout-detail {
+        padding: 9px 12px 11px;
+      }
+      .var-list {
+        gap: 9px;
+      }
+      .var-item {
+        padding: 9px 11px;
       }
     }
 
@@ -1654,8 +1829,8 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
 
     /* Reading footer at bottom of narrative */
     .step-footer {
-      margin-top: 22px;
-      padding-top: 14px;
+      margin-top: 4px;
+      padding-top: 16px;
       border-top: 1px solid var(--reader-border);
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1820,7 +1995,7 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
     }
   </style>
 </head>
-<body data-host="${host}" class="scale-${fontScale}">
+<body data-host="${host}" data-layout="${layoutMode}" class="scale-${fontScale}">
   ${bodyHtml}
   <script nonce="${nonce}">
     (function () {
@@ -1870,6 +2045,16 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
           resetBtn.textContent = nextScale === 100 ? '100%' : nextScale + '% ↺';
         }
         vscode.postMessage({ action: 'setFontScale', scale: nextScale });
+      };
+
+      const applyLayoutMode = (nextMode) => {
+        document.body.setAttribute('data-layout', nextMode);
+        document.querySelectorAll('[data-layout-mode]').forEach((el) => {
+          const active = el.getAttribute('data-layout-mode') === nextMode;
+          el.classList.toggle('active', active);
+          el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        vscode.postMessage({ action: 'setLayoutMode', mode: nextMode });
       };
 
       const saveScrollState = (scrollToCallout) => {
@@ -1931,6 +2116,15 @@ export function buildWalkthroughReaderHtml(options: WalkthroughReaderHtmlOptions
             applyFontScale(FONT_SCALES[idx + 1]);
           } else if (op === 'reset') {
             applyFontScale(100);
+          }
+          return;
+        }
+
+        const layoutBtn = target && target.closest ? target.closest('[data-layout-mode]') : null;
+        if (layoutBtn) {
+          const mode = layoutBtn.getAttribute('data-layout-mode');
+          if (mode === 'auto' || mode === 'stacked' || mode === 'split') {
+            applyLayoutMode(mode);
           }
           return;
         }

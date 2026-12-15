@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { ReaderFontScale } from './walkthroughReaderHtml.js';
+import type { ReaderFontScale, ReaderLayoutMode } from './walkthroughReaderHtml.js';
 import {
   dispatchReaderMessage,
   renderReaderHtml,
@@ -77,6 +77,11 @@ export class WalkthroughReaderEditorPanel implements vscode.Disposable {
   /** Persists a new fontScale in cached state without rebuilding the DOM (webview already updated live). */
   public syncFontScale(fontScale: ReaderFontScale): void {
     this.state = { ...this.state, fontScale };
+  }
+
+  /** Persists a new layoutMode in cached state without rebuilding the DOM (webview already updated live). */
+  public syncLayoutMode(layoutMode: ReaderLayoutMode): void {
+    this.state = { ...this.state, layoutMode };
   }
 
   public close(): void {
