@@ -759,3 +759,23 @@ export function sanitizeStepForState(step: WalkthroughStep): Record<string, unkn
     },
   };
 }
+
+/**
+ * Maps multi-pane slots (0-based) to editor columns.
+ * Without an editor-hosted Reader, slot N keeps column N+1 (unchanged behavior).
+ * With one, slots use the existing groups other than the Reader's, in column order, so code
+ * never opens on top of the Reader tab (which may live in a floating window). Slots with no
+ * free group map to `undefined`: the caller creates that group beside the previous slot.
+ */
+export function mapSlotColumns(
+  slotCount: number,
+  groupColumns: readonly number[],
+  readerColumn: number | undefined
+): (number | undefined)[] {
+  const count = Math.max(0, Math.floor(slotCount) || 0);
+  if (readerColumn === undefined) {
+    return Array.from({ length: count }, (_, i) => i + 1);
+  }
+  const free = [...new Set(groupColumns)].filter((c) => c !== readerColumn).sort((a, b) => a - b);
+  return Array.from({ length: count }, (_, i) => free[i]);
+}

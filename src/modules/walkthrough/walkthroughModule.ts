@@ -38,6 +38,7 @@ import {
   validateStepLocation,
   type StepLocationInfo,
 } from './walkthroughHelpers.js';
+import { WALKTHROUGH_READER_PANEL_TYPE } from './walkthroughReaderPanel.js';
 import { WALKTHROUGH_READER_VIEW_ID } from './walkthroughReaderView.js';
 import { WalkthroughStore } from './walkthroughStore.js';
 import {
@@ -270,7 +271,7 @@ export class WalkthroughModule implements VsAgentModule {
   public register(context: vscode.ExtensionContext, registry: ToolRegistrar): void {
     this.store.loadFromStorage(context.workspaceState);
 
-    this.ui = new WalkthroughUI(this.store, this.highlights, this.diffService);
+    this.ui = new WalkthroughUI(this.store, this.highlights, this.diffService, context.globalState);
     const historyProvider = new WalkthroughHistoryProvider(this.store);
     const stepsProvider = new WalkthroughStepsProvider(this.store);
     const varsProvider = new WalkthroughVariablesProvider(this.store);
@@ -285,6 +286,15 @@ export class WalkthroughModule implements VsAgentModule {
         WALKTHROUGH_READER_VIEW_ID,
         this.ui.getReaderViewProvider()
       ),
+      vscode.window.registerWebviewPanelSerializer(WALKTHROUGH_READER_PANEL_TYPE, {
+        deserializeWebviewPanel: async (panel) => {
+          if (this.ui) {
+            this.ui.restoreReaderPanel(panel);
+          } else {
+            panel.dispose();
+          }
+        },
+      }),
       vscode.workspace.onDidSaveTextDocument(() => {
         historyProvider.refresh();
       }),
@@ -336,6 +346,9 @@ export class WalkthroughModule implements VsAgentModule {
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.switchToInline', async () => {
         await this.ui?.setCardDisplay('inline');
+      }),
+      vscode.commands.registerCommand('vsAgent.walkthrough.switchToEditor', async () => {
+        await this.ui?.setCardDisplay('editor');
       }),
       vscode.commands.registerCommand('vsAgent.walkthrough.close', () => {
         this.store.closeActive();

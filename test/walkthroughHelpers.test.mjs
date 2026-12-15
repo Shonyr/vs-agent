@@ -4,6 +4,7 @@ import {
   assignPaneSlots,
   extractFallbackSymbols,
   findSymbolRange,
+  mapSlotColumns,
   resolveCalloutHighlightStyle,
   resolveMultiPaneViewState,
   resolveStageContext,
@@ -458,5 +459,25 @@ describe('resolveCalloutHighlightStyle', () => {
     assert.equal(resolveCalloutHighlightStyle('warning', 'pane-1'), 'callout-warning');
     assert.equal(resolveCalloutHighlightStyle('added', 'pane-1'), 'callout-added');
     assert.equal(resolveCalloutHighlightStyle('focus', 'pane-0'), 'callout-focus');
+  });
+});
+
+describe('mapSlotColumns', () => {
+  it('keeps slot N on column N+1 when no editor Reader is open', () => {
+    assert.deepEqual(mapSlotColumns(3, [1], undefined), [1, 2, 3]);
+  });
+
+  it('skips the Reader column and reports missing groups as undefined', () => {
+    // Reader in a floating window after one main group: column 2.
+    assert.deepEqual(mapSlotColumns(2, [1, 2], 2), [1, undefined]);
+    // Reader moved to the left-most group of the main window.
+    assert.deepEqual(mapSlotColumns(2, [1, 2, 3], 1), [2, 3]);
+    // Reader is the only group.
+    assert.deepEqual(mapSlotColumns(1, [1], 1), [undefined]);
+  });
+
+  it('dedupes and sorts group columns and tolerates bad slot counts', () => {
+    assert.deepEqual(mapSlotColumns(2, [3, 1, 1, 2], 2), [1, 3]);
+    assert.deepEqual(mapSlotColumns(Number.NaN, [1], undefined), []);
   });
 });

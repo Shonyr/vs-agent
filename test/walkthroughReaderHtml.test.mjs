@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildWalkthroughReaderHtml,
+  normalizeReaderFontScale,
   renderSafeMarkdownToHtml,
 } from '../src/modules/walkthrough/walkthroughReaderHtml.ts';
 
@@ -42,11 +43,46 @@ describe('renderSafeMarkdownToHtml', () => {
     assert.match(html, /<code>foo&lt;T&gt;<\/code>/);
     assert.match(
       html,
-      /<button type="button" class="inline-callout-link callout-warning" data-action="focusCallout" data-index="0">Null guard <span class="muted">\(L18–22\)<\/span><\/button>/
+      /<button type="button" class="inline-callout-link callout-warning" data-action="focusCallout" data-index="0" data-source="inline">Null guard <span class="muted">\(L18–22\)<\/span><\/button>/
     );
     assert.match(html, /<ul>\n<li>First <em>item<\/em><\/li>\n<li>Second item<\/li>\n<\/ul>/);
-    assert.match(html, /<blockquote>Important note<\/blockquote>/);
+    assert.match(html, /<blockquote><p>Important note<\/p><\/blockquote>/);
+    assert.match(html, /<div class="code-lang">ts<\/div>/);
     assert.match(html, /<pre><code>const x = a &lt; b &amp;&amp; c &gt; d;<\/code><\/pre>/);
+  });
+
+  it('renders GFM tables, nested lists, grouped blockquotes, strikethrough, and keeps snake_case intact', () => {
+    const md = [
+      'Uses `user_id` and raw_snake_case plus _italic_ and ~~legacy~~.',
+      '',
+      '| Legacy (VB6) | Migration (Java) | Count |',
+      '| :--- | :---: | ---: |',
+      '| `Round()` | **HALF_EVEN** | 2 |',
+      '| a \\| b | <script>x</script> | 10 |',
+      '',
+      '- Parent item',
+      '  continuation text',
+      '  - Nested child',
+      '- Second parent',
+      '',
+      '> Line one',
+      '> Line two',
+    ].join('\n');
+
+    const html = renderSafeMarkdownToHtml(md);
+    assert.match(html, /raw_snake_case/);
+    assert.doesNotMatch(html, /<em>snake<\/em>/);
+    assert.match(html, /<em>italic<\/em>/);
+    assert.match(html, /<del>legacy<\/del>/);
+    assert.match(html, /<div class="table-wrap"><table>/);
+    assert.match(html, /<th class="align-center">Migration \(Java\)<\/th>/);
+    assert.match(html, /<th class="align-right">Count<\/th>/);
+    assert.match(html, /<td><code>Round\(\)<\/code><\/td>/);
+    assert.match(html, /<td class="align-center"><strong>HALF_EVEN<\/strong><\/td>/);
+    assert.match(html, /<td>a \| b<\/td>/);
+    assert.match(html, /&lt;script&gt;x&lt;\/script&gt;/);
+    assert.match(html, /<ul>\n<li>Parent item\n continuation text\n<ul>\n<li>Nested child<\/li>\n<\/ul>\n<\/li>\n<li>Second parent<\/li>\n<\/ul>/);
+    assert.match(html, /<blockquote><p>Line one Line two<\/p><\/blockquote>/);
   });
 });
 
@@ -127,17 +163,23 @@ describe('buildWalkthroughReaderHtml', () => {
     assert.doesNotMatch(html, /data-action="toggleInlineValues"/);
     assert.doesNotMatch(html, /data-action="switchDisplay"/);
 
-    // Stale banner, badge, resolved coral callout detail, calls, variables, change summary
+    // Stale banner, badge, resolved coral callout accordion, calls, variables, change summary
     assert.match(html, /File modified since this walkthrough was created/);
     assert.match(html, /class="badge badge-warning">WARNING<\/span>/);
     assert.match(html, /class="inline-callout-link callout-contrast"/);
-    assert.match(html, /class="chip callout-contrast selected"/);
+    assert.match(html, /class="callout-item callout-contrast selected"/);
     assert.match(html, /class="callout-detail callout-contrast"/);
     assert.match(html, /Matches legacy <strong>VB6<\/strong> <code>Round\(\)<\/code>\./);
     assert.match(html, /data-action="dismissCallout"/);
     assert.match(html, /data-action="navigateCall" data-target="TaxService\.compute"/);
     assert.match(html, /data-action="inspectVariable" data-index="1">View<\/button>/);
     assert.match(html, /Extracted tax exemption rule\./);
+    // Step jump menu, reading footer with next step title, and Aa font scale popover
+    assert.match(html, /data-toggle="step-menu"/);
+    assert.match(html, /data-action="goToStep" data-index="1"/);
+    assert.match(html, /class="footer-title">Persist invoice<\/span>/);
+    assert.match(html, /data-toggle="font-menu"/);
+    assert.match(html, /data-font-op="reset" disabled/);
   });
 
   it('disables Next on final step and omits Diff when absent', () => {
@@ -201,7 +243,25 @@ describe('buildWalkthroughReaderHtml', () => {
     assert.match(html, /class="pane-pill pane-color-0 pane-hidden" data-action="focusPane" data-target="auth"/);
     assert.match(html, /class="pane-pill pane-color-1 pane-visible" data-action="focusPane" data-target="core"/);
     assert.match(html, /class="pane-pill pane-color-2 pane-active" data-action="focusPane" data-target="scheduler"/);
-    assert.match(html, /Live Example Data \(Tax-exempt order\) · Illustrative/);
+    assert.match(html, /<span class="section-label">Live Example Data<\/span>\s*<span class="section-pill">Illustrative<\/span>/);
+    assert.match(html, /<div class="section-sub">Tax-exempt order<\/div>/);
+    assert.match(html, /<progress class="step-progress" value="1" max="1"/);
+    assert.match(html, /<body data-host="view" class="scale-100">/);
+
+    const editorHostHtml = buildWalkthroughReaderHtml({
+      nonce: 'n4b',
+      host: 'editor',
+      fontScale: 120,
+      walkthrough: sampleWalkthrough,
+      stepIndex: 0,
+      isStale: false,
+    });
+    assert.match(editorHostHtml, /<body data-host="editor" class="scale-120">/);
+    assert.match(editorHostHtml, /data-font-op="reset" title="Reset to VS Code default size">120% ↺<\/button>/);
+    assert.match(editorHostHtml, /<span class="file-dir">orders\/<\/span>/);
+    assert.doesNotMatch(editorHostHtml, /\sstyle="/);
+    assert.equal(normalizeReaderFontScale(112), 110);
+    assert.equal(normalizeReaderFontScale(undefined), 100);
 
     const coveredHtml = buildWalkthroughReaderHtml({
       nonce: 'n5',
@@ -215,5 +275,34 @@ describe('buildWalkthroughReaderHtml', () => {
     });
     assert.match(coveredHtml, /class="pane-pill pane-color-2 pane-active pane-covered"/);
     assert.doesNotMatch(coveredHtml, /Scheduler <span class="pane-col">/);
+  });
+
+  it('expands an active Key Spot directly beneath its own item instead of below sibling spots', () => {
+    const html = buildWalkthroughReaderHtml({
+      nonce: 'n6',
+      walkthrough: {
+        ...sampleWalkthrough,
+        steps: [
+          {
+            ...sampleWalkthrough.steps[0],
+            callouts: [
+              { id: 'first', startLine: 12, label: 'First spot', note: 'First detail body.' },
+              { id: 'second', startLine: 20, label: 'Second spot', note: 'Second detail body.' },
+            ],
+          },
+        ],
+      },
+      stepIndex: 0,
+      isStale: false,
+      activeCalloutIndex: 0,
+    });
+
+    const firstPos = html.indexOf('First spot');
+    const detailPos = html.indexOf('First detail body.');
+    const secondPos = html.indexOf('Second spot');
+    assert.ok(
+      firstPos > 0 && detailPos > firstPos && secondPos > detailPos,
+      'Expected first callout note to render immediately beneath First spot and before Second spot'
+    );
   });
 });

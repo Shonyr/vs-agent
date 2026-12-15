@@ -18,7 +18,8 @@
     "Visualization"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:vsAgent.walkthroughReaderEditor"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -45,13 +46,15 @@
           "enum": [
             "inline",
             "panel",
-            "both"
+            "both",
+            "editor"
           ],
           "default": "inline",
           "enumDescriptions": [
             "Show the active step card inline below the highlighted code.",
             "Show the active step card in the movable Walkthrough Reader panel (keeps editor lines clean).",
-            "Show both the inline card and the Walkthrough Reader panel."
+            "Show both the inline card and the Walkthrough Reader panel.",
+            "Show the active step card in a Walkthrough Reader editor tab, which you can drag into a separate window (e.g. another monitor) with \"Move into New Window\"."
           ],
           "description": "Where to display the active walkthrough step card."
         },
@@ -110,7 +113,7 @@
           "type": "webview",
           "id": "vsAgent.walkthroughReader",
           "name": "Walkthrough Reader",
-          "when": "vsAgent.walkthroughActive && vsAgent.walkthrough.cardDisplay != inline"
+          "when": "vsAgent.walkthroughActive && (vsAgent.walkthrough.cardDisplay == panel || vsAgent.walkthrough.cardDisplay == both)"
         }
       ]
     },
@@ -174,6 +177,12 @@
         "title": "Switch to Inline Card",
         "category": "VS Agent",
         "icon": "$(comment)"
+      },
+      {
+        "command": "vsAgent.walkthrough.switchToEditor",
+        "title": "Open Walkthrough Reader in Editor",
+        "category": "VS Agent",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "vsAgent.walkthrough.close",
@@ -276,18 +285,23 @@
         },
         {
           "command": "vsAgent.walkthrough.switchToPanel",
-          "when": "view == vsAgent.walkthroughSteps && vsAgent.walkthroughActive && vsAgent.walkthrough.cardDisplay == inline",
+          "when": "view == vsAgent.walkthroughSteps && vsAgent.walkthroughActive && (vsAgent.walkthrough.cardDisplay == inline || vsAgent.walkthrough.cardDisplay == editor)",
           "group": "navigation@5"
         },
         {
           "command": "vsAgent.walkthrough.switchToInline",
           "when": "view == vsAgent.walkthroughSteps && vsAgent.walkthroughActive && vsAgent.walkthrough.cardDisplay != inline",
-          "group": "navigation@5"
+          "group": "navigation@6"
+        },
+        {
+          "command": "vsAgent.walkthrough.switchToEditor",
+          "when": "view == vsAgent.walkthroughSteps && vsAgent.walkthroughActive && vsAgent.walkthrough.cardDisplay != editor",
+          "group": "navigation@7"
         },
         {
           "command": "vsAgent.walkthrough.close",
           "when": "view == vsAgent.walkthroughSteps",
-          "group": "navigation@6"
+          "group": "navigation@8"
         },
         {
           "command": "vsAgent.walkthrough.toggleInlineValues",
@@ -295,14 +309,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "vsAgent.walkthrough.switchToInline",
+          "command": "vsAgent.walkthrough.switchToEditor",
           "when": "view == vsAgent.walkthroughReader && vsAgent.walkthroughActive",
           "group": "navigation@2"
         },
         {
-          "command": "vsAgent.walkthrough.close",
+          "command": "vsAgent.walkthrough.switchToInline",
           "when": "view == vsAgent.walkthroughReader && vsAgent.walkthroughActive",
           "group": "navigation@3"
+        },
+        {
+          "command": "vsAgent.walkthrough.close",
+          "when": "view == vsAgent.walkthroughReader && vsAgent.walkthroughActive",
+          "group": "navigation@4"
         },
         {
           "command": "vsAgent.editor.hideAllHighlights",
@@ -397,6 +416,28 @@
           "command": "vsAgent.editor.removeHighlightCard",
           "when": "commentController == vs-agent-highlights",
           "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "vsAgent.walkthrough.toggleInlineValues",
+          "when": "activeWebviewPanelId == 'vsAgent.walkthroughReaderEditor' && vsAgent.walkthroughActive",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vsAgent.walkthrough.switchToPanel",
+          "when": "activeWebviewPanelId == 'vsAgent.walkthroughReaderEditor' && vsAgent.walkthroughActive",
+          "group": "navigation@2"
+        },
+        {
+          "command": "vsAgent.walkthrough.switchToInline",
+          "when": "activeWebviewPanelId == 'vsAgent.walkthroughReaderEditor' && vsAgent.walkthroughActive",
+          "group": "navigation@3"
+        },
+        {
+          "command": "vsAgent.walkthrough.close",
+          "when": "activeWebviewPanelId == 'vsAgent.walkthroughReaderEditor' && vsAgent.walkthroughActive",
+          "group": "navigation@4"
         }
       ]
     },

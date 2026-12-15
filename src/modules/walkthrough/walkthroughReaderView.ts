@@ -3,8 +3,11 @@ import * as vscode from 'vscode';
 import type { Walkthrough } from './types.js';
 import {
   buildWalkthroughReaderHtml,
+  normalizeReaderFontScale,
+  type ReaderFontScale,
   type ReaderPanePill,
   type ReaderStageMeta,
+  type WalkthroughReaderHost,
 } from './walkthroughReaderHtml.js';
 
 export const WALKTHROUGH_READER_VIEW_ID = 'vsAgent.walkthroughReader';
@@ -17,11 +20,14 @@ export interface WalkthroughReaderState {
   calloutStyles?: string[];
   stage?: ReaderStageMeta;
   panePills?: ReaderPanePill[];
+  fontScale?: ReaderFontScale;
 }
 
 export interface WalkthroughReaderCallbacks {
   onNext: () => void;
   onPrevious: () => void;
+  onGoToStep: (index: number) => void;
+  onSetFontScale: (scale: ReaderFontScale) => void;
   onShowDiff: () => Promise<void> | void;
   onFocusStep: () => Promise<void> | void;
   onFocusCallout: (index: number) => Promise<void> | void;
@@ -34,6 +40,96 @@ export interface WalkthroughReaderCallbacks {
 
 function createNonce(): string {
   return crypto.randomBytes(16).toString('base64url');
+}
+
+/** Renders the Reader HTML for any webview host (sidebar/panel view or editor tab). */
+export function renderReaderHtml(
+  state: WalkthroughReaderState,
+  host: WalkthroughReaderHost = 'view'
+): string {
+  return buildWalkthroughReaderHtml({
+    nonce: createNonce(),
+    host,
+    walkthrough: state.walkthrough,
+    stepIndex: state.stepIndex,
+    isStale: state.isStale,
+    activeCalloutIndex: state.activeCalloutIndex,
+    calloutStyles: state.calloutStyles,
+    stage: state.stage,
+    panePills: state.panePills,
+    fontScale: state.fontScale,
+  });
+}
+
+/** Validates a webview message and routes it to the matching Reader callback. */
+export async function dispatchReaderMessage(
+  raw: unknown,
+  callbacks: WalkthroughReaderCallbacks
+): Promise<void> {
+  if (!raw || typeof raw !== 'object' || !('action' in raw)) {
+    return;
+  }
+  const msg = raw as {
+    action?: unknown;
+    index?: unknown;
+    target?: unknown;
+    scale?: unknown;
+  };
+
+  switch (msg.action) {
+    case 'next':
+      callbacks.onNext();
+      break;
+    case 'prev':
+      callbacks.onPrevious();
+      break;
+    case 'goToStep':
+      if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
+        callbacks.onGoToStep(msg.index);
+      }
+      break;
+    case 'setFontScale':
+      if (typeof msg.scale === 'number') {
+        callbacks.onSetFontScale(normalizeReaderFontScale(msg.scale));
+      }
+      break;
+    case 'showDiff':
+      await callbacks.onShowDiff();
+      break;
+    case 'focusStep':
+      await callbacks.onFocusStep();
+      break;
+    case 'focusCallout':
+      if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
+        await callbacks.onFocusCallout(msg.index);
+      }
+      break;
+    case 'dismissCallout':
+      callbacks.onDismissCallout();
+      break;
+    case 'navigateCall':
+      if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
+        await callbacks.onNavigateCall(msg.target);
+      }
+      break;
+    case 'focusPane':
+      if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
+        await callbacks.onFocusPane(msg.target);
+      }
+      break;
+    case 'inspectVariable':
+      if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
+        await callbacks.onInspectVariable(msg.index);
+      }
+      break;
+    case 'copyVariable':
+      if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
+        await callbacks.onCopyVariable(msg.index);
+      }
+      break;
+    default:
+      break;
+  }
 }
 
 export class WalkthroughReaderViewProvider
@@ -60,7 +156,7 @@ export class WalkthroughReaderViewProvider
     };
 
     const msgSub = webviewView.webview.onDidReceiveMessage((raw: unknown) => {
-      void this.handleMessage(raw);
+      void dispatchReaderMessage(raw, this.callbacks);
     });
     const disposeSub = webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
@@ -76,6 +172,11 @@ export class WalkthroughReaderViewProvider
   public update(state: WalkthroughReaderState): void {
     this.state = state;
     this.render();
+  }
+
+  /** Persists a new fontScale in cached state without rebuilding the DOM (webview already updated live). */
+  public syncFontScale(fontScale: ReaderFontScale): void {
+    this.state = { ...this.state, fontScale };
   }
 
   /**
@@ -99,72 +200,7 @@ export class WalkthroughReaderViewProvider
     if (!this.view) {
       return;
     }
-    this.view.webview.html = buildWalkthroughReaderHtml({
-      nonce: createNonce(),
-      walkthrough: this.state.walkthrough,
-      stepIndex: this.state.stepIndex,
-      isStale: this.state.isStale,
-      activeCalloutIndex: this.state.activeCalloutIndex,
-      calloutStyles: this.state.calloutStyles,
-      stage: this.state.stage,
-      panePills: this.state.panePills,
-    });
-  }
-
-  private async handleMessage(raw: unknown): Promise<void> {
-    if (!raw || typeof raw !== 'object' || !('action' in raw)) {
-      return;
-    }
-    const msg = raw as {
-      action?: unknown;
-      index?: unknown;
-      target?: unknown;
-    };
-
-    switch (msg.action) {
-      case 'next':
-        this.callbacks.onNext();
-        break;
-      case 'prev':
-        this.callbacks.onPrevious();
-        break;
-      case 'showDiff':
-        await this.callbacks.onShowDiff();
-        break;
-      case 'focusStep':
-        await this.callbacks.onFocusStep();
-        break;
-      case 'focusCallout':
-        if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
-          await this.callbacks.onFocusCallout(msg.index);
-        }
-        break;
-      case 'dismissCallout':
-        this.callbacks.onDismissCallout();
-        break;
-      case 'navigateCall':
-        if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
-          await this.callbacks.onNavigateCall(msg.target);
-        }
-        break;
-      case 'focusPane':
-        if (typeof msg.target === 'string' && msg.target.trim().length > 0) {
-          await this.callbacks.onFocusPane(msg.target);
-        }
-        break;
-      case 'inspectVariable':
-        if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
-          await this.callbacks.onInspectVariable(msg.index);
-        }
-        break;
-      case 'copyVariable':
-        if (typeof msg.index === 'number' && Number.isInteger(msg.index) && msg.index >= 0) {
-          await this.callbacks.onCopyVariable(msg.index);
-        }
-        break;
-      default:
-        break;
-    }
+    this.view.webview.html = renderReaderHtml(this.state, 'view');
   }
 
   public dispose(): void {
