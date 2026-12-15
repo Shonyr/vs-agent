@@ -17,7 +17,7 @@ AI Agent (Claude Code, Antigravity, Codex, OpenCode, Cline, ...)
 VS Code Extension Host (vs-agent)
  ├── core/        Embedded HTTP MCP server, ToolRegistry, SessionRegistry, Configure Agents
  ├── modules/editor/      Open files, highlights, focused diffs, active editor context
- └── modules/walkthrough/ Step-by-step tours, inline cards, live example variables, history
+ └── modules/walkthrough/ Step-by-step tours, stages, multi-pane, inline cards, adaptive Reader, history
 ```
 
 ---
@@ -67,7 +67,12 @@ Capabilities are grouped into independent modules implementing `VsAgentModule`:
 - **`editor`** (`src/modules/editor/`): `editor_open_file`, `editor_highlight_range`, `editor_clear_highlights`, `editor_show_diff`, `editor_get_active_context`.
 - **`walkthrough`** (`src/modules/walkthrough/`):
   - Tools: `walkthrough_create`, `walkthrough_list`, `walkthrough_open`, `walkthrough_navigate`, `walkthrough_update_step`, `walkthrough_get_state`, `walkthrough_close`.
-  - **Inline UI:** `CommentController` cards anchored to code (collapsed automatically when opening a step diff), `HoverProvider` + toggleable ghost inline variable values, and sidebar TreeViews (**Walkthroughs**, **Walkthrough Steps**, **Live Example Variables**).
+  - **Display Modes (`vsAgent.walkthrough.cardDisplay`):**
+    - `inline` (default): `CommentController` cards anchored below code (with typed badges, `[[callout]]` links, and automatic collapse when opening a step diff).
+    - `panel` / `both`: movable **Walkthrough Reader** `WebviewView` (`walkthroughReaderView.ts`) draggable across Bottom Panel, Secondary Side Bar, or Activity Bar.
+    - `editor`: the same Reader hosted as a `WebviewPanel` editor tab (`walkthroughReaderPanel.ts`) that can be moved into a floating window on a secondary monitor and restored across reloads (`WebviewPanelSerializer`). Multi-pane slot mapping (`mapSlotColumns`) and `codeColumn()` skip the Reader's editor group so code, callouts, and diffs never open on top of it.
+  - **Adaptive Reader UI (`walkthroughReaderHtml.ts`):** strict-CSP, zero-inline-style HTML renderer with host-aware backgrounds (`view` vs. `editor`), 3 responsive geometries (1-column sidebar, 2-column bottom panel with independent column scrolling, and max-width `72ch` article layout for wide editor/floating windows), safe GFM Markdown (tables, nested lists, grouped blockquotes, language-tagged code blocks), accordion Key Spots, `Step X/Y` jump dropdown, reading footer, scroll preservation on callout clicks, webview `Alt+Shift+←/→` handling, and persisted per-user `Aa` text scaling (`globalState`).
+  - **Stages, Multi-Pane & Symbols:** optional `stages[]`, single-flow `panes[]` with hub-aware sticky column slots (`vsAgent.walkthrough.maxVisiblePanes`), regex fallback symbol extraction for legacy VB6/SQL files without an LSP, `HoverProvider` + toggleable ghost inline variable values, and sidebar TreeViews (**Walkthroughs**, **Walkthrough Steps**, **Live Example Variables**).
   - **Typed Git Diffs:** `readFileAtGitRef` distinguishes `found`, `new-file` (`(new file ↔ current)`), and `error` (non-git folder, missing git, invalid ref) so diffs never silently show misleading output.
   - **Workspace History:** persisted per workspace in `context.workspaceState` (max 20 entries, remembering `lastStepIndex`). Stores per-file SHA-1 hashes to detect local/uncommitted edits and flag stale steps with `$(warning)` without blocking.
 

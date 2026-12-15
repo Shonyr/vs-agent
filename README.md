@@ -30,7 +30,7 @@ Modular VS Code extension that lets any MCP-compatible AI agent (Claude Code, An
 - **`src/core/`** — Hardened local Streamable HTTP MCP server (no CORS, strict `Host`/`Origin` checks), `ToolRegistry`, `VsAgentModule`, atomic `SessionRegistry`, stable bridge installer, and `VS Agent: Configure Agents`.
 - **`src/bridge/stdioBridge.ts`** — Smart `stdio ↔ HTTP` bridge with multi-window discovery, event-driven `fs.watch`, `DISABLED` mode, and automatic reconnection.
 - **`src/modules/editor/`** — `editor_open_file`, `editor_highlight_range`, `editor_clear_highlights`, `editor_show_diff`, `editor_get_active_context`.
-- **`src/modules/walkthrough/`** — `walkthrough_create`, `walkthrough_list`, `walkthrough_open`, `walkthrough_navigate`, `walkthrough_update_step`, `walkthrough_get_state`, `walkthrough_close`, inline review cards, focused diffs, workspace history with SHA-1 stale detection, and Hover + ghost inline example variable values.
+- **`src/modules/walkthrough/`** — `walkthrough_create`, `walkthrough_list`, `walkthrough_open`, `walkthrough_navigate`, `walkthrough_update_step`, `walkthrough_get_state`, `walkthrough_close`, stages & single-flow multi-pane tours, inline review cards, adaptive Walkthrough Reader (sidebar, bottom panel, or detachable editor tab), focused diffs, workspace history with SHA-1 stale detection, and Hover + ghost inline example variable values.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for technical details and [docs/ROADMAP.md](docs/ROADMAP.md) for upcoming modules.
 
@@ -87,8 +87,10 @@ All clients point to the same stable bridge path `~/.vs-agent/bin/stdio-bridge.j
 ```markdown
 ## VS Code Visual Guidance (`vs-agent` MCP)
 - When asked to explain a flow, review recent changes, or trace an example scenario, prefer `walkthrough_create` to guide the user step by step in execution/implementation order instead of listing file paths in chat.
-- Prefer setting `symbol` (e.g. `"ClassName.method"` or `"fnName"`) on walkthrough steps covering a function, method, or class so VS Code resolves exact lines via LSP without re-reading files.
-- For long steps with critical sub-blocks, attach `callouts` (referenced in `explanation` via `[[id]]`) and optional `badge` (`info`, `warning`, `tip`, `breaking`, `new`) so the reader can jump directly to key spots.
+- Prefer multiple short, focused steps (~5–30 lines / one logical block per step) over a few large steps; split long functions into sequential steps instead of binding a whole class or multiple functions.
+- Prefer setting `symbol` (e.g. `"ClassName.method"` or `"fnName"`) on compact functions/methods so VS Code resolves exact lines via LSP without re-reading files.
+- Group multi-phase tours with top-level `stages` + per-step `stageId`, and use 2–3 top-level `panes` + per-step `pane` for parallel cross-project flows (e.g. legacy ↔ migration, Frontend ↔ Backend).
+- For dense steps with critical sub-blocks, attach `callouts` (referenced in `explanation` via `[[id]]`) and optional `badge` (`info`, `warning`, `tip`, `breaking`, `new`, `concept`) so the reader can jump directly to key spots.
 - Include `variables` (with `previousValue` and `note` when data transforms) whenever tracing an example scenario.
 - When explaining changes you made, add `diff` ONLY to steps whose lines changed; context-only steps get no `diff`.
 - Choose `gitRef` by state: `HEAD` if uncommitted; the base branch (e.g. `main`) or prior commit if already committed. New files are detected automatically.
