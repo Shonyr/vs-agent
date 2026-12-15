@@ -17,13 +17,22 @@ import {
 } from './walkthroughCard.js';
 import {
   findSymbolRange,
+  mapSlotColumns,
   resolveCalloutHighlightStyle,
   resolveMultiPaneViewState,
   resolveStageContext,
   type MultiPaneViewState,
 } from './walkthroughHelpers.js';
-import type { WalkthroughCardDisplay } from './walkthroughReaderHtml.js';
-import { WalkthroughReaderViewProvider } from './walkthroughReaderView.js';
+import {
+  normalizeReaderFontScale,
+  type ReaderFontScale,
+  type WalkthroughCardDisplay,
+} from './walkthroughReaderHtml.js';
+import { WalkthroughReaderEditorPanel } from './walkthroughReaderPanel.js';
+import {
+  WalkthroughReaderViewProvider,
+  type WalkthroughReaderCallbacks,
+} from './walkthroughReaderView.js';
 import {
   WalkthroughStore,
   type WalkthroughHistorySummary,
@@ -339,6 +348,11 @@ export class WalkthroughUI implements vscode.Disposable {
   private readonly commentController: vscode.CommentController;
   private readonly calloutCommentController: vscode.CommentController;
   private readonly readerView: WalkthroughReaderViewProvider;
+  private readonly readerPanel: WalkthroughReaderEditorPanel;
+  /** Walkthrough id whose editor Reader tab the user closed; not auto-reopened for it. */
+  private readerPanelDismissedFor: string | undefined;
+  /** Last column that showed single-pane step code, reused when the Reader's group is active. */
+  private lastCodeColumn: vscode.ViewColumn | undefined;
   private activeThread: vscode.CommentThread | undefined;
   private activeCalloutThread: vscode.CommentThread | undefined;
   private readonly inlineVarDecoration: vscode.TextEditorDecorationType;
@@ -354,15 +368,20 @@ export class WalkthroughUI implements vscode.Disposable {
   private readonly manualSlotOverrides = new Map<number, string>();
   private cardDisplay: WalkthroughCardDisplay;
   private maxVisiblePanes: number;
+  private readerFontScale: ReaderFontScale;
   private renderSeq = 0;
 
   constructor(
     private readonly store: WalkthroughStore,
     private readonly highlights: HighlightManager,
-    private readonly diffService: DiffService
+    private readonly diffService: DiffService,
+    private readonly globalState?: vscode.Memento
   ) {
     this.cardDisplay = this.readCardDisplaySetting();
     this.maxVisiblePanes = this.readMaxVisiblePanesSetting();
+    this.readerFontScale = normalizeReaderFontScale(
+      this.globalState?.get<number>('vsAgent.walkthrough.readerFontScale', 100)
+    );
     void this.syncCardDisplayContext();
 
     this.commentController = vscode.comments.createCommentController(
@@ -374,12 +393,18 @@ export class WalkthroughUI implements vscode.Disposable {
       'VS Agent Callout'
     );
 
-    this.readerView = new WalkthroughReaderViewProvider({
+    const readerCallbacks: WalkthroughReaderCallbacks = {
       onNext: () => {
         this.store.nextStep();
       },
       onPrevious: () => {
         this.store.previousStep();
+      },
+      onGoToStep: (index) => {
+        this.store.goToStep(index);
+      },
+      onSetFontScale: (scale) => {
+        this.setReaderFontScale(scale);
       },
       onShowDiff: () => this.openCurrentStepDiff(),
       onFocusStep: () => this.focusStepCard(),
@@ -389,6 +414,10 @@ export class WalkthroughUI implements vscode.Disposable {
       onFocusPane: (paneId) => this.focusPane(paneId),
       onInspectVariable: (index) => this.inspectVariable(index),
       onCopyVariable: (index) => this.copyVariable(index),
+    };
+    this.readerView = new WalkthroughReaderViewProvider(readerCallbacks);
+    this.readerPanel = new WalkthroughReaderEditorPanel(readerCallbacks, () => {
+      this.readerPanelDismissedFor = this.store.getSnapshot().walkthrough?.id;
     });
 
     this.inlineVarDecoration = vscode.window.createTextEditorDecorationType({
@@ -411,6 +440,7 @@ export class WalkthroughUI implements vscode.Disposable {
       this.commentController,
       this.calloutCommentController,
       this.readerView,
+      this.readerPanel,
       this.inlineVarDecoration,
       this.statusBarItem,
       hoverProvider,
@@ -421,14 +451,7 @@ export class WalkthroughUI implements vscode.Disposable {
         if (e.affectsConfiguration('vsAgent.walkthrough.cardDisplay')) {
           const next = this.readCardDisplaySetting();
           if (next !== this.cardDisplay) {
-            this.cardDisplay = next;
-            void (async () => {
-              await this.syncCardDisplayContext();
-              const snap = this.store.getSnapshot(next !== 'inline');
-              if (snap.walkthrough) {
-                await this.renderSnapshot(snap);
-              }
-            })();
+            void this.applyCardDisplay(next);
           }
         }
         if (e.affectsConfiguration('vsAgent.walkthrough.maxVisiblePanes')) {
@@ -453,29 +476,55 @@ export class WalkthroughUI implements vscode.Disposable {
     return this.readerView;
   }
 
-  public async setCardDisplay(mode: 'inline' | 'panel'): Promise<void> {
-    this.cardDisplay = mode;
-    await this.syncCardDisplayContext();
-
+  public async setCardDisplay(mode: 'inline' | 'panel' | 'editor'): Promise<void> {
     const config = vscode.workspace.getConfiguration('vsAgent');
     const inspected = config.inspect<string>('walkthrough.cardDisplay');
     const target =
       inspected?.workspaceValue !== undefined
         ? vscode.ConfigurationTarget.Workspace
         : vscode.ConfigurationTarget.Global;
+    // Apply first so the config change event sees no difference and does not re-apply.
+    const applied = this.applyCardDisplay(mode, true);
     try {
       await config.update('walkthrough.cardDisplay', mode, target);
     } catch {
       // Ignore configuration write failures; keep runtime mode active
     }
+    await applied;
+  }
 
-    const snap = this.store.getSnapshot(mode === 'panel');
+  /** Adopts the editor Reader tab VS Code restored after a reload. */
+  public restoreReaderPanel(panel: vscode.WebviewPanel): void {
+    if (this.cardDisplay !== 'editor') {
+      panel.dispose();
+      return;
+    }
+    this.readerPanel.restore(panel);
+    this.syncReaderView(this.store.getSnapshot());
+  }
+
+  private async applyCardDisplay(mode: WalkthroughCardDisplay, explicit = false): Promise<void> {
+    const previous = this.cardDisplay;
+    this.cardDisplay = mode;
+    await this.syncCardDisplayContext();
+
+    if (previous === 'editor' && mode !== 'editor') {
+      this.readerPanel.close();
+    }
+    if (mode === 'editor' && (explicit || previous !== 'editor')) {
+      this.readerPanelDismissedFor = undefined;
+    }
+
+    const snap = this.store.getSnapshot(mode !== 'inline');
     if (snap.walkthrough) {
       await this.renderSnapshot(snap);
-      if (mode === 'inline') {
+      if (explicit && mode === 'inline') {
         await this.focusStepCard();
       }
     } else {
+      if (mode === 'editor' && explicit) {
+        this.readerPanel.open(false);
+      }
       this.syncReaderView(snap);
     }
   }
@@ -484,7 +533,7 @@ export class WalkthroughUI implements vscode.Disposable {
     const raw = vscode.workspace
       .getConfiguration('vsAgent')
       .get<string>('walkthrough.cardDisplay', 'inline');
-    if (raw === 'panel' || raw === 'both' || raw === 'inline') {
+    if (raw === 'panel' || raw === 'both' || raw === 'inline' || raw === 'editor') {
       return raw;
     }
     return 'inline';
@@ -522,7 +571,7 @@ export class WalkthroughUI implements vscode.Disposable {
     const calloutStyles = (snap.currentStep?.callouts ?? []).map((c) =>
       resolveCalloutHighlightStyle(c.style, this.activeStepStyle)
     );
-    this.readerView.update({
+    const state = {
       walkthrough: snap.walkthrough,
       stepIndex: snap.currentStepIndex,
       isStale: snap.walkthrough ? this.store.isStepStale(snap.currentStepIndex) : false,
@@ -538,7 +587,117 @@ export class WalkthroughUI implements vscode.Disposable {
           }
         : undefined,
       panePills: multiPane?.enabled ? multiPane.panePills : undefined,
+      fontScale: this.readerFontScale,
+    };
+    this.readerView.update(state);
+    this.readerPanel.update(state);
+  }
+
+  private setReaderFontScale(scale: ReaderFontScale): void {
+    const normalized = normalizeReaderFontScale(scale);
+    this.readerFontScale = normalized;
+    this.readerView.syncFontScale(normalized);
+    this.readerPanel.syncFontScale(normalized);
+    void this.globalState?.update('vsAgent.walkthrough.readerFontScale', normalized);
+  }
+
+  /** Maps multi-pane slots to editor columns, skipping the editor Reader's group. */
+  private resolveSlotColumns(multiPane: MultiPaneViewState): (vscode.ViewColumn | undefined)[] {
+    let slotCount = 0;
+    for (const s of multiPane.slotSteps) {
+      slotCount = Math.max(slotCount, s.slot + 1);
+    }
+    for (const p of multiPane.panePills) {
+      slotCount = Math.max(slotCount, p.slot + 1);
+    }
+    return mapSlotColumns(
+      slotCount,
+      vscode.window.tabGroups.all.map((g) => g.viewColumn),
+      this.readerPanel.viewColumn
+    ) as (vscode.ViewColumn | undefined)[];
+  }
+
+  /**
+   * Column override so code never opens inside the editor Reader's group: undefined (keep
+   * VS Code's default, the active group) unless the Reader's group is the active one.
+   */
+  private readerSafeColumn(): vscode.ViewColumn | undefined {
+    const readerCol = this.readerPanel.viewColumn;
+    if (readerCol === undefined || vscode.window.tabGroups.activeTabGroup.viewColumn !== readerCol) {
+      return undefined;
+    }
+    const free = vscode.window.tabGroups.all
+      .map((g) => g.viewColumn)
+      .filter((c) => c !== readerCol)
+      .sort((a, b) => a - b);
+    if (this.lastCodeColumn !== undefined && free.includes(this.lastCodeColumn)) {
+      return this.lastCodeColumn;
+    }
+    return free[0] ?? vscode.ViewColumn.Beside;
+  }
+
+  /** Column for the active step's code: its multi-pane slot, else a Reader-safe default. */
+  private codeColumn(): vscode.ViewColumn | undefined {
+    if (this.activeViewColumn !== undefined && this.activeViewColumn !== this.readerPanel.viewColumn) {
+      return this.activeViewColumn;
+    }
+    return this.readerSafeColumn();
+  }
+
+  /**
+   * Shows a multi-pane slot document. Slots without a free group (Reader-aware mapping)
+   * open beside the previous slot, so new groups appear next to the code rather than next
+   * to the Reader (which may sit in a floating window).
+   */
+  private async showInSlot(
+    doc: vscode.TextDocument,
+    column: vscode.ViewColumn | undefined,
+    previous: vscode.TextEditor | undefined,
+    preserveFocus: boolean,
+    fallbackColumn?: vscode.ViewColumn
+  ): Promise<vscode.TextEditor> {
+    if (column !== undefined) {
+      return vscode.window.showTextDocument(doc, { viewColumn: column, preview: false, preserveFocus });
+    }
+    if (previous?.viewColumn !== undefined) {
+      // Make the previous slot's group active so "Beside" resolves relative to it.
+      await vscode.window.showTextDocument(previous.document, {
+        viewColumn: previous.viewColumn,
+        preview: false,
+        preserveFocus: false,
+      });
+    } else if (fallbackColumn !== undefined) {
+      const anchorEditor = vscode.window.visibleTextEditors.find(
+        (e) => e.viewColumn === fallbackColumn
+      );
+      if (anchorEditor) {
+        await vscode.window.showTextDocument(anchorEditor.document, {
+          viewColumn: fallbackColumn,
+          preview: false,
+          preserveFocus: false,
+        });
+      } else {
+        // Fallback group exists but has no visible editor yet: open directly inside it.
+        return vscode.window.showTextDocument(doc, {
+          viewColumn: fallbackColumn,
+          preview: false,
+          preserveFocus,
+        });
+      }
+    }
+    return vscode.window.showTextDocument(doc, {
+      viewColumn: vscode.ViewColumn.Beside,
+      preview: false,
+      preserveFocus,
     });
+  }
+
+  /** Opens (or re-shows) the editor Reader tab unless the user closed it for this walkthrough. */
+  private ensureReaderPanel(walkthroughId: string): void {
+    if (!this.readerPanel.isOpen && this.readerPanelDismissedFor === walkthroughId) {
+      return;
+    }
+    this.readerPanel.open(true);
   }
 
   public async renderSnapshot(snap: WalkthroughStateSnapshot): Promise<void> {
@@ -597,21 +756,28 @@ export class WalkthroughUI implements vscode.Disposable {
       let activeStepStyle: HighlightStyle = 'focus';
 
       if (multiPane.enabled) {
-        this.activeViewColumn = (multiPane.activeSlot + 1) as vscode.ViewColumn;
+        const slotColumns = this.resolveSlotColumns(multiPane);
+        const firstFreeColumn = slotColumns.find((c): c is vscode.ViewColumn => c !== undefined);
+        this.activeViewColumn = slotColumns[multiPane.activeSlot];
+        let previousSlotEditor: vscode.TextEditor | undefined;
 
         // Open slots in ascending slot order (0, 1, 2...) so VS Code creates columns predictably
         for (const slotStep of multiPane.slotSteps) {
-          const targetCol = (slotStep.slot + 1) as vscode.ViewColumn;
+          const targetCol = slotColumns[slotStep.slot];
           if (slotStep.isActive) {
             if (snap.shouldReveal) {
-              const editor = await vscode.window.showTextDocument(doc, {
-                viewColumn: targetCol,
-                preview: false,
-                preserveFocus: false,
-              });
+              const editor = await this.showInSlot(
+                doc,
+                targetCol,
+                previousSlotEditor,
+                false,
+                firstFreeColumn
+              );
               if (seq !== this.renderSeq) {
                 return;
               }
+              previousSlotEditor = editor;
+              this.activeViewColumn = editor.viewColumn;
               revealRangeTop(editor, range);
             }
             activeStepStyle = `pane-${slotStep.colorIndex}` as HighlightStyle;
@@ -640,14 +806,17 @@ export class WalkthroughUI implements vscode.Disposable {
                 companionStep.endLine
               );
               if (snap.shouldReveal) {
-                const compEditor = await vscode.window.showTextDocument(compDoc, {
-                  viewColumn: targetCol,
-                  preview: false,
-                  preserveFocus: true,
-                });
+                const compEditor = await this.showInSlot(
+                  compDoc,
+                  targetCol,
+                  previousSlotEditor,
+                  true,
+                  firstFreeColumn
+                );
                 if (seq !== this.renderSeq) {
                   return;
                 }
+                previousSlotEditor = compEditor;
                 revealRangeTop(compEditor, compRange);
               }
               const passiveStyle = `pane-${slotStep.colorIndex}-passive` as HighlightStyle;
@@ -684,12 +853,14 @@ export class WalkthroughUI implements vscode.Disposable {
         this.activeViewColumn = undefined;
         if (snap.shouldReveal) {
           const editor = await vscode.window.showTextDocument(doc, {
+            viewColumn: this.readerSafeColumn(),
             preview: false,
             preserveFocus: false,
           });
           if (seq !== this.renderSeq) {
             return;
           }
+          this.lastCodeColumn = editor.viewColumn;
           revealRangeTop(editor, range);
         }
 
@@ -739,6 +910,9 @@ export class WalkthroughUI implements vscode.Disposable {
           });
         }
       }
+      if (this.cardDisplay === 'editor' && snap.shouldReveal) {
+        this.ensureReaderPanel(snap.walkthrough.id);
+      }
 
       this.applyInlineVariableDecorations(snap);
 
@@ -779,6 +953,7 @@ export class WalkthroughUI implements vscode.Disposable {
       virtualKeyPrefix: `walkthrough-diff/${snap.walkthrough.id}/step-${stepNumber}`,
       title: (refLabel, fileName) => `[Step ${stepNumber}] ${fileName} (${refLabel} ↔ current)`,
       focusRange: { startLine: step.startLine, endLine: step.endLine },
+      viewColumn: this.codeColumn(),
       onBeforeOpen: () => {
         if (this.activeThread) {
           this.activeThread.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
@@ -806,7 +981,7 @@ export class WalkthroughUI implements vscode.Disposable {
     try {
       const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
       const editor = await vscode.window.showTextDocument(doc, {
-        ...(this.activeViewColumn ? { viewColumn: this.activeViewColumn } : {}),
+        viewColumn: this.codeColumn(),
         preview: false,
         preserveFocus: false,
       });
@@ -818,7 +993,7 @@ export class WalkthroughUI implements vscode.Disposable {
 
       this.dismissCalloutCardInternal();
 
-      if (this.cardDisplay === 'panel') {
+      if (this.cardDisplay === 'panel' || this.cardDisplay === 'editor') {
         return;
       }
 
@@ -868,7 +1043,7 @@ export class WalkthroughUI implements vscode.Disposable {
     try {
       const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
       const editor = await vscode.window.showTextDocument(doc, {
-        ...(this.activeViewColumn ? { viewColumn: this.activeViewColumn } : {}),
+        viewColumn: this.codeColumn(),
         preview: false,
         preserveFocus: false,
       });
@@ -972,6 +1147,7 @@ export class WalkthroughUI implements vscode.Disposable {
       if (localMatch) {
         const doc = await vscode.workspace.openTextDocument(this.activeStepUri);
         const editor = await vscode.window.showTextDocument(doc, {
+          viewColumn: this.codeColumn(),
           preview: false,
           preserveFocus: false,
         });
@@ -1002,6 +1178,7 @@ export class WalkthroughUI implements vscode.Disposable {
 
         const doc = await vscode.workspace.openTextDocument(match.location.uri);
         const editor = await vscode.window.showTextDocument(doc, {
+          viewColumn: this.codeColumn(),
           preview: false,
           preserveFocus: false,
         });
@@ -1026,7 +1203,8 @@ export class WalkthroughUI implements vscode.Disposable {
       return;
     }
 
-    const targetCol = (pill.slot + 1) as vscode.ViewColumn;
+    const slotColumns = this.resolveSlotColumns(mp);
+    const targetCol = slotColumns[pill.slot];
 
     // Restoring or focusing the active step's own project
     if (pill.status === 'active') {
@@ -1057,11 +1235,20 @@ export class WalkthroughUI implements vscode.Disposable {
     try {
       const uri = resolveWorkspacePath(targetStep.filePath);
       const doc = await vscode.workspace.openTextDocument(uri);
-      const editor = await vscode.window.showTextDocument(doc, {
-        viewColumn: targetCol,
-        preview: false,
-        preserveFocus: false,
-      });
+      const anchorCol =
+        targetCol === undefined
+          ? (slotColumns
+              .slice(0, pill.slot)
+              .reverse()
+              .find((c): c is vscode.ViewColumn => c !== undefined) ??
+              slotColumns.find((c): c is vscode.ViewColumn => c !== undefined) ??
+              this.readerSafeColumn())
+          : undefined;
+      const anchorEditor =
+        anchorCol !== undefined
+          ? vscode.window.visibleTextEditors.find((e) => e.viewColumn === anchorCol)
+          : undefined;
+      const editor = await this.showInSlot(doc, targetCol, anchorEditor, false, anchorCol);
       const targetRange = toLineRange(doc, targetStep.startLine, targetStep.endLine);
       editor.revealRange(targetRange, vscode.TextEditorRevealType.InCenter);
 
@@ -1281,6 +1468,8 @@ export class WalkthroughUI implements vscode.Disposable {
     this.activeStepRange = undefined;
     this.activeStepStyle = 'focus';
     this.activeViewColumn = undefined;
+    this.lastCodeColumn = undefined;
+    this.readerPanelDismissedFor = undefined;
     this.highlights.removeHighlight(WALKTHROUGH_HIGHLIGHT_ID);
     this.highlights.clearByPrefix(CALLOUT_HIGHLIGHT_PREFIX);
     this.highlights.clearByPrefix(PASSIVE_PANE_HIGHLIGHT_PREFIX);

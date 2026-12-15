@@ -16,6 +16,8 @@ export interface OpenDiffOptions {
   virtualKeyPrefix?: string;
   focusRange?: { startLine: number; endLine?: number };
   onBeforeOpen?: () => void;
+  /** Editor column for the diff; defaults to the active group. */
+  viewColumn?: vscode.ViewColumn;
 }
 
 export type OpenDiffResult =
@@ -64,7 +66,13 @@ export class DiffService {
         typeof options.title === 'function'
           ? options.title(refLabel, fileName)
           : (options.title ?? `${fileName} (${refLabel} ↔ current)`);
-      await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, diffTitle);
+      await vscode.commands.executeCommand(
+        'vscode.diff',
+        leftUri,
+        rightUri,
+        diffTitle,
+        options.viewColumn !== undefined ? { viewColumn: options.viewColumn } : undefined
+      );
 
       if (options.focusRange && vscode.window.activeTextEditor) {
         const doc = vscode.window.activeTextEditor.document;

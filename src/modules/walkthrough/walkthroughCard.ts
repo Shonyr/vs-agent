@@ -204,6 +204,12 @@ export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
 
   parts.push(`${expandCalloutLinks(step.explanation, callouts)}\n`);
 
+  const metaParts: string[] = [];
+
+  if (step.diff?.summary) {
+    metaParts.push(`**Change summary:** ${step.diff.summary}\n`);
+  }
+
   if (callouts.length > 0) {
     const links = callouts.map((c, idx) => {
       const icon = CALLOUT_STYLE_ICON[c.style ?? 'warning'];
@@ -211,7 +217,7 @@ export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
       const label = escapeMarkdownLinkLabel(c.label);
       return `[${icon} ${label} (${formatLineTag(c.startLine, c.endLine)})](${uri})`;
     });
-    parts.push(`\n**Key spots:** ${links.join(' · ')}\n`);
+    metaParts.push(`**Key spots:** ${links.join(' · ')}\n`);
   }
 
   if (step.calls && step.calls.length > 0) {
@@ -220,19 +226,20 @@ export function buildStepCardMarkdown(options: StepCardRenderOptions): string {
       const label = escapeMarkdownLinkLabel(c);
       return `[$(symbol-method) ${label}](${uri})`;
     });
-    parts.push(`\n**Flow / Calls:** ${callLinks.join(' → ')}\n`);
+    metaParts.push(`**Flow / Calls:** ${callLinks.join(' · ')}\n`);
   }
 
   if (step.variables && step.variables.length > 0) {
     const scenarioTag = scenario ? ` (${escapeHtml(scenario)})` : '';
-    parts.push(`\n**Live Example Data${scenarioTag}** *(illustrative)*:\n`);
-    for (let i = 0; i < step.variables.length; i++) {
-      parts.push(renderVariableItem(step.variables[i], i));
-    }
+    const varLines = [
+      `**Live Example Data${scenarioTag}** *(illustrative)*:\n`,
+      ...step.variables.map((v, i) => renderVariableItem(v, i)),
+    ];
+    metaParts.push(varLines.join(''));
   }
 
-  if (step.diff?.summary) {
-    parts.push(`\n**Change summary:** ${step.diff.summary}\n`);
+  if (metaParts.length > 0) {
+    parts.push(`\n---\n\n${metaParts.join('\n')}`);
   }
 
   return parts.join('');

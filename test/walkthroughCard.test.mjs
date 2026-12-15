@@ -82,6 +82,7 @@ describe('walkthroughCard helpers', () => {
     assert.match(md, /<b>WARNING<\/b>/);
     assert.match(md, /Process Map&lt;string, Order&gt; &amp; validate/);
     assert.match(md, /File modified since this walkthrough was created/);
+    assert.match(md, /\n---\n/);
     assert.match(md, /\*\*Key spots:\*\*/);
     assert.match(md, /\*\*Flow \/ Calls:\*\*/);
     assert.match(md, new RegExp(buildCommandUri('vsAgent.walkthrough.navigateCall', ['OrderRepo.save']).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
